@@ -10,8 +10,8 @@ Sources (each food keeps a tier and a source label):
   7eleven-sg.json     7-Eleven Singapore product pages (7-Select meals, 7Cafe drinks). Official ("o").
   liho-lihoteasg.json LiHO calorie ranges from an unofficial fan site. Estimate ("e").
   fiveguys-sg.json    Five Guys Singapore official guide (components; standard items built from them). Official ("o").
-  texaschicken-my.json Texas Chicken Malaysia official sheet. Official, other country ("r").
-  gyg-au.json         Guzman y Gomez Australia official guide. Official, other country ("r").
+  texaschicken-my.json Texas Chicken Malaysia official sheet. Not stated to apply to Singapore, so Estimate ("e").
+  gyg-au.json         Guzman y Gomez Australia official guide. Not stated to apply to Singapore, so Estimate ("e").
   estimates.json      Chains with no published data. Estimate ("e").
 
 Run:  python3 scripts/foods/build.py
@@ -297,7 +297,7 @@ for x in tx["items"]:
     unit = f"1 {'drink' if drink else 'piece' if sec == 'Chicken' and not re.search(r'\dpc', name) else 'serving'} ({'%g' % x['grams']}{'ml' if drink else 'g'})"
     rec = {"i": "tx-" + re.sub(r"[^a-z0-9]+", "-", (sec + " " + name).lower()).strip("-"), "n": ("Texas Chicken " + name).replace("Texas Chicken Chicken ", "Texas Chicken "), "b": "Texas Chicken", "c": "Drinks" if drink else "Restaurants",
            "g": "Texas Chicken", "d": "texas chicken " + sec.lower(), "s": unit, "w": x["grams"], "k": r0(x["kcal"]), "p": r1(x["protein"]), "cb": r1(x["carbs"]), "f": r1(x["fat"]),
-           "su": r1(x["sugar"]), "na": r0(x["sodium"]), "t": "r", "co": "Malaysia", "src": "tx", "sn": "Texas Chicken Malaysia's official figures; Singapore recipes may differ slightly", "kd": kind}
+           "su": r1(x["sugar"]), "na": r0(x["sodium"]), "t": "e", "src": "tx", "sn": "Based on Texas Chicken Malaysia's official figures; not confirmed for Singapore", "kd": kind}
     if sec == "Breakfast": rec["bf"] = 1
     items.append(rec)
 counts["tx"] = len(tx["items"])
@@ -316,8 +316,8 @@ for x in gy["items"]:
     snack = re.search(r"extra|side|sauce|dessert|churro|fries|chips|toast", sec, re.I)
     rec = {"i": "gyg-" + re.sub(r"[^a-z0-9]+", "-", (sec + " " + name).lower()).strip("-"), "n": "GYG " + full, "b": "Guzman y Gomez", "c": "Restaurants", "g": "Guzman y Gomez",
            "d": "gyg guzman y gomez mexican " + sec.lower(), "s": f"1 serving ({'%g' % x['grams']}g)", "w": x["grams"], "k": r0(x["kcal"]), "p": r1(x["protein"]), "cb": r1(x["carbs"]),
-           "f": r1(x["fat"]), "su": r1(x["sugar"]), "na": r0(x["sodium"]), "t": "r", "co": "Australia", "src": "gyg",
-           "sn": "Guzman y Gomez Australia's official figures (Dec 2025); Singapore recipes may differ slightly", "kd": "snack" if snack else "meal"}
+           "f": r1(x["fat"]), "su": r1(x["sugar"]), "na": r0(x["sodium"]), "t": "e", "src": "gyg",
+           "sn": "Based on Guzman y Gomez Australia's official figures (Dec 2025); not confirmed for Singapore", "kd": "snack" if snack else "meal"}
     if re.search(r"brekkie", sec, re.I): rec["bf"] = 1
     items.append(rec)
 counts["gyg"] = len(gy["items"])
@@ -352,8 +352,8 @@ out = {
         "7e": {"label": "7-Eleven Singapore", "url": "https://www.7-eleven.com.sg/products"},
         "liho": {"label": "lihoteasg.org (unofficial)", "url": "https://lihoteasg.org/liho-calories/"},
         "fg": {"label": "Five Guys Singapore", "url": "https://www.fiveguys.sg/nutritional-allergy-information/"},
-        "tx": {"label": "Texas Chicken Malaysia (official)", "url": "https://malaysia.texaschicken.com/nutritionalinformation.pdf"},
-        "gyg": {"label": "Guzman y Gomez Australia (official)", "url": "https://www.guzmanygomez.com.au/nutrition/"},
+        "tx": {"label": "Texas Chicken Malaysia figures", "url": "https://malaysia.texaschicken.com/nutritionalinformation.pdf"},
+        "gyg": {"label": "Guzman y Gomez Australia figures", "url": "https://www.guzmanygomez.com.au/nutrition/"},
         "est": {"label": "Estimate", "note": "No official data published"},
     },
     "items": items,
