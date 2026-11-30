@@ -9,6 +9,9 @@ Sources (each food keeps a tier and a source label):
   kfc-sg.json         KFC Singapore Nutrition & Allergen page. Official ("o").
   7eleven-sg.json     7-Eleven Singapore product pages (7-Select meals, 7Cafe drinks). Official ("o").
   liho-lihoteasg.json LiHO calorie ranges from an unofficial fan site. Estimate ("e").
+  fiveguys-sg.json    Five Guys Singapore official guide (components; standard items built from them). Official ("o").
+  texaschicken-my.json Texas Chicken Malaysia official sheet. Official, other country ("r").
+  gyg-au.json         Guzman y Gomez Australia official guide. Official, other country ("r").
   estimates.json      Chains with no published data. Estimate ("e").
 
 Run:  python3 scripts/foods/build.py
@@ -251,6 +254,74 @@ for x in li["items"]:
     n_li += 1
 counts["liho"] = n_li
 
+# ---------- Five Guys Singapore (official components -> standard items) ----------
+fg = load("fiveguys-sg.json")["components"]
+def fg_sum(parts):
+    tot = {k: 0.0 for k in ("grams", "kcal", "protein", "carbs", "fat", "sugar", "sodium")}
+    for name, n in parts:
+        c = fg[name]
+        for k in tot: tot[k] += c[k] * n
+    return tot
+def fg_add(iid, name, parts, unit, kind, note, bf=False):
+    t = fg_sum(parts)
+    rec = {"i": "fg-" + iid, "n": name, "b": "Five Guys", "c": "Restaurants", "g": "Five Guys", "d": "five guys fiveguys burger", "s": f"{unit} ({'%g' % round(t['grams'])}g)",
+           "w": round(t["grams"]), "k": r0(t["kcal"]), "p": r1(t["protein"]), "cb": r1(t["carbs"]), "f": r1(t["fat"]), "su": r1(t["sugar"]), "na": r0(t["sodium"]),
+           "t": "o", "src": "fg", "sn": note, "kd": kind}
+    items.append(rec)
+P, B, C, BA = "Beef Burger Patty", "Burger Bun", "Cheese (1 Slice)", "Bacon (2 pieces)"
+built = "Built from Five Guys Singapore's official values for each part; add toppings separately"
+for nm, extra in [("Hamburger", []), ("Cheeseburger", [(C, 2)]), ("Bacon Burger", [(BA, 1)]), ("Bacon Cheeseburger", [(C, 2), (BA, 1)])]:
+    fg_add(nm.lower().replace(" ", "-"), nm, [(P, 2), (B, 1)] + extra, "1 burger, 2 patties", "meal", built)
+    fg_add("little-" + nm.lower().replace(" ", "-"), "Little " + nm, [(P, 1), (B, 1)] + [(x, 1 if x == BA else 1) for x, n in extra], "1 burger, 1 patty", "meal", built)
+for nm, extra in [("Hot Dog", []), ("Cheese Dog", [(C, 1)]), ("Bacon Dog", [(BA, 1)]), ("Bacon Cheese Dog", [(C, 1), (BA, 1)])]:
+    fg_add(nm.lower().replace(" ", "-"), nm, [("Hot Dog", 1), ("Hot Dog Bun", 1)] + extra, "1 hot dog", "meal", built)
+for size, key in [("Little", "Little FRIES"), ("Regular", "Reg FRIES"), ("Large", "Large FRIES")]:
+    fg_add("fries-" + size.lower(), f"Five Guys Fries ({size})", [(key, 1)], "1 serving", "snack", "Cooked in peanut oil; Cajun seasoning extra")
+MIX = ["Banana", "Biscoff® Crumble", "Chocolate", "Coffee", "Oreo® Cookie Pieces", "Peach Crumble", "Peanut Butter", "Salted Caramel", "Strawberry"]
+fg_add("milkshake", "Five Guys Milkshake (plain)", [("Five Guys Milkshake Base", 1)], "1 shake", "drink", "Milkshake base; mix-ins and whipped cream extra")
+for mx in MIX:
+    fg_add("milkshake-" + re.sub(r"[^a-z]+", "-", mx.lower()).strip("-"), f"Five Guys {mx.replace('®', '')} Milkshake", [("Five Guys Milkshake Base", 1), (mx, 1)], "1 shake", "drink", "Milkshake base + one mix-in; whipped cream extra")
+SKIP = {"Beef Burger Patty", "Burger Bun", "Hot Dog", "Hot Dog Bun", "Little FRIES", "Reg FRIES", "Large FRIES", "Five Guys Milkshake Base"}
+for nm, c in fg.items():
+    if nm in SKIP: continue
+    label = nm.replace("®", "")
+    fg_add("addon-" + re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-"), f"Five Guys {label} (add-on)", [(nm, 1)], "1 portion", "", "Add to a burger, hot dog, fries or shake")
+counts["fg"] = sum(1 for it in items if it["src"] == "fg")
+
+# ---------- Texas Chicken (Malaysia official figures) ----------
+tx = load("texaschicken-my.json")
+for x in tx["items"]:
+    sec, name = x["section"], x["name"].strip()
+    drink = sec == "Beverages"
+    kind = "drink" if drink else "snack" if sec in ("Side", "Dipping Sauce") else "meal"
+    unit = f"1 {'drink' if drink else 'piece' if sec == 'Chicken' and not re.search(r'\dpc', name) else 'serving'} ({'%g' % x['grams']}{'ml' if drink else 'g'})"
+    rec = {"i": "tx-" + re.sub(r"[^a-z0-9]+", "-", (sec + " " + name).lower()).strip("-"), "n": ("Texas Chicken " + name).replace("Texas Chicken Chicken ", "Texas Chicken "), "b": "Texas Chicken", "c": "Drinks" if drink else "Restaurants",
+           "g": "Texas Chicken", "d": "texas chicken " + sec.lower(), "s": unit, "w": x["grams"], "k": r0(x["kcal"]), "p": r1(x["protein"]), "cb": r1(x["carbs"]), "f": r1(x["fat"]),
+           "su": r1(x["sugar"]), "na": r0(x["sodium"]), "t": "r", "co": "Malaysia", "src": "tx", "sn": "Texas Chicken Malaysia's official figures; Singapore recipes may differ slightly", "kd": kind}
+    if sec == "Breakfast": rec["bf"] = 1
+    items.append(rec)
+counts["tx"] = len(tx["items"])
+
+# ---------- Guzman y Gomez (Australia official figures) ----------
+gy = load("gyg-au.json")
+def gyg_sec(sec):
+    sec = re.sub(r"\s*\(CONT\.?\)", "", sec).strip()
+    sec = {"EXTRAS - REG BURRITOS, BOWLS & SALADS": "Extra for burrito/bowl/salad", "EXTRAS - MINIS": "Extra for minis", "EXTRAS - BREKKIE": "Brekkie extra",
+           "CORN CHIPS WITH SALSA, QUESO OR GUACAMOLE": "Corn chips", "HARD TACOS (1 TACO)": "Hard taco", "SOFT FLOUR TACOS (1 TACO)": "Soft taco"}.get(sec, sec)
+    return sec[0] + sec[1:].lower() if sec.isupper() else sec
+for x in gy["items"]:
+    sec = gyg_sec(x["section"]); name = x["name"].strip()
+    full = name if sec.lower().split()[0] in name.lower() else f"{sec} – {name}"
+    full = full.replace("g’s", "G’s").replace("Little g", "Little G")
+    snack = re.search(r"extra|side|sauce|dessert|churro|fries|chips|toast", sec, re.I)
+    rec = {"i": "gyg-" + re.sub(r"[^a-z0-9]+", "-", (sec + " " + name).lower()).strip("-"), "n": "GYG " + full, "b": "Guzman y Gomez", "c": "Restaurants", "g": "Guzman y Gomez",
+           "d": "gyg guzman y gomez mexican " + sec.lower(), "s": f"1 serving ({'%g' % x['grams']}g)", "w": x["grams"], "k": r0(x["kcal"]), "p": r1(x["protein"]), "cb": r1(x["carbs"]),
+           "f": r1(x["fat"]), "su": r1(x["sugar"]), "na": r0(x["sodium"]), "t": "r", "co": "Australia", "src": "gyg",
+           "sn": "Guzman y Gomez Australia's official figures (Dec 2025); Singapore recipes may differ slightly", "kd": "snack" if snack else "meal"}
+    if re.search(r"brekkie", sec, re.I): rec["bf"] = 1
+    items.append(rec)
+counts["gyg"] = len(gy["items"])
+
 # ---------- Estimates ----------
 est = load("estimates.json")
 for x in est:
@@ -280,6 +351,9 @@ out = {
         "subway": {"label": "Subway Singapore nutrition guide", "url": "https://subwayisfresh.com.sg/wp-content/uploads/2022/02/Singapore-Nutrition-Information-Webguide-Feb-2022.pdf"},
         "7e": {"label": "7-Eleven Singapore", "url": "https://www.7-eleven.com.sg/products"},
         "liho": {"label": "lihoteasg.org (unofficial)", "url": "https://lihoteasg.org/liho-calories/"},
+        "fg": {"label": "Five Guys Singapore", "url": "https://www.fiveguys.sg/nutritional-allergy-information/"},
+        "tx": {"label": "Texas Chicken Malaysia (official)", "url": "https://malaysia.texaschicken.com/nutritionalinformation.pdf"},
+        "gyg": {"label": "Guzman y Gomez Australia (official)", "url": "https://www.guzmanygomez.com.au/nutrition/"},
         "est": {"label": "Estimate", "note": "No official data published"},
     },
     "items": items,

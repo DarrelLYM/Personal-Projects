@@ -1016,7 +1016,7 @@ function back() {
 // data/foods.json: HPB SG FoodID, official chain data and labelled estimates (see scripts/foods).
 // data/packaged.json: packaged foods sold in Singapore from Open Food Facts (refreshed weekly).
 const foodDb = { items: [], info: null, loading: null, packaged: null, packLoading: null, byBarcode: new Map() };
-const TIER_LABEL = { o: "Official", t: "From the product label", e: "Estimate – not official", u: "Your entry" };
+const TIER_LABEL = { o: "Official", r: "Official – other country's figures", t: "From the product label", e: "Estimate – not official", u: "Your entry" };
 
 function prepFood(f) {
   f.hay = `${f.name} ${f.brand || ""} ${f.category || ""} ${f.sub || ""} ${f.desc || ""}`.toLowerCase();
@@ -1032,7 +1032,7 @@ function loadFoods() {
       foodDb.items = j.items.map((x) => prepFood({
         id: x.i, name: x.n, brand: x.b || "", category: x.c, sub: x.g || "", desc: x.d || "", serving: x.s, grams: x.w || 0,
         kcal: x.k, protein: x.p, carbs: x.cb, fat: x.f, sugar: x.su ?? null, sodium: x.na ?? null,
-        tier: x.t, source: S[x.src].label, srcNote: x.sn || S[x.src].note || "", kind: x.kd || "", bf: !!x.bf, alt: x.alt || null,
+        tier: x.t, country: x.co || "", source: S[x.src].label, srcNote: x.sn || S[x.src].note || "", kind: x.kd || "", bf: !!x.bf, alt: x.alt || null,
       }));
     });
     foodDb.loading.catch(() => { foodDb.loading = null; });
@@ -1105,6 +1105,7 @@ function scoreFood(f, tokens, phrase) {
   if (name.includes(phrase)) score += 4;
   if (name.startsWith(tokens[0])) score += 3;
   if (f.tier === "o") score += 1.5;
+  else if (f.tier === "r") score += 1;
   if (f.tier === "u") score += 2;
   score -= base.length / 25;
   return score;
@@ -1155,7 +1156,7 @@ function searchFoods(q, cat = activeCategory, limit = 60) {
   return searchList(list, query, limit);
 }
 
-const tierTag = (f) => `<span class="tier tier-${esc(f.tier || "u")}">${esc(f.tier === "e" ? "Estimate" : f.tier === "o" ? "Official" : f.tier === "t" ? "Label" : "Yours")}</span>`;
+const tierTag = (f) => `<span class="tier tier-${esc(f.tier || "u")}">${esc(f.tier === "e" ? "Estimate" : f.tier === "o" ? "Official" : f.tier === "r" ? `Official (${f.country || "overseas"})` : f.tier === "t" ? "Label" : "Yours")}</span>`;
 
 function resultItem(f, idx) {
   return `<li><button class="result" data-pick="${idx}">
@@ -1902,6 +1903,7 @@ const VIEWS = {
         <button class="primary" id="addBtn">Add to ${mealName(sheet.meal)}</button>
       </div>
       ${tier === "e" ? `<p class="note">There's no official nutrition data for this item, so these numbers are an estimate. You can change them after logging by tapping the entry.</p>` : ""}
+      ${tier === "r" ? `<p class="note">These are ${esc(food.brand || "the brand")}'s own published figures for ${esc(food.country || "another country")}; Singapore outlets don't publish theirs. Singapore recipes or portions may differ slightly, so you can adjust the entry after logging.</p>` : ""}
       ${tier === "t" ? `<p class="note">From the product's nutrition label, entered by Open Food Facts volunteers. If anything looks off, check the pack and edit the entry after logging.</p>` : ""}
       ${food.sugar == null && tier !== "u" ? `<p class="note">Sugar isn't published by this source, so it isn't counted in your sugar total.</p>` : ""}
       <button class="link-btn" data-act="about-data">About the food data</button>`;
@@ -2013,6 +2015,8 @@ const VIEWS = {
         <p><b>KFC Singapore</b>${counts.kfc ? ` · ${counts.kfc} items` : ""}: official <a href="https://www.kfc.com.sg/nutritionandallergen" target="_blank" rel="noopener">Nutrition &amp; Allergen page</a>. KFC doesn't publish sugar for food items.</p>
         <p><b>Subway Singapore</b>${counts.subway ? ` · ${counts.subway} items` : ""}: official <a href="https://subwayisfresh.com.sg/wp-content/uploads/2022/02/Singapore-Nutrition-Information-Webguide-Feb-2022.pdf" target="_blank" rel="noopener">nutrition guide (Feb 2022)</a>. Subs, wraps, flatbreads and salads exclude sauce and cheese: add those separately (they're listed as add-ons). A footlong is double a 6-inch.</p>
         <p><b>7-Eleven Singapore</b>${counts["7e"] ? ` · ${counts["7e"]} items` : ""}: nutrition tables on <a href="https://www.7-eleven.com.sg/products" target="_blank" rel="noopener">7-eleven.com.sg/products</a> (7-Select meals, burgers, sandwiches, wraps and 7Café drinks). 7Café drinks are listed per 100ml and converted to M (236ml) and L (354ml) cups. 7-Eleven doesn't publish sugar for food items, and its onigiri pages have no nutrition table.</p>
+        <p><b>Five Guys Singapore</b>${counts.fg ? ` · ${counts.fg} items` : ""}: official <a href="https://www.fiveguys.sg/nutritional-allergy-information/" target="_blank" rel="noopener">Singapore nutrition guide</a>. Five Guys lists each part separately (patty, bun, cheese, bacon, toppings, shake base and mix-ins), so burgers, hot dogs and shakes are added up from those parts the way Five Guys builds them (e.g. a Hamburger is 2 patties and a bun). Toppings are separate add-ons.</p>
+        <p><b>Texas Chicken</b>${counts.tx ? ` · ${counts.tx} items` : ""} and <b>Guzman y Gomez</b>${counts.gyg ? ` · ${counts.gyg} items` : ""}: their Singapore outlets don't publish nutrition data, so these use the brands' own official figures from <a href="https://malaysia.texaschicken.com/nutritionalinformation.pdf" target="_blank" rel="noopener">Texas Chicken Malaysia</a> and <a href="https://www.guzmanygomez.com.au/nutrition/" target="_blank" rel="noopener">Guzman y Gomez Australia</a> (Dec 2025). They're tagged "Official (Malaysia)" or "Official (Australia)": Singapore recipes or portions may differ slightly.</p>
         <p><b>LiHO</b>${counts.liho ? ` · ${counts.liho} drinks and toppings` : ""}: LiHO doesn't publish nutrition data. These calories come from <a href="https://lihoteasg.org/liho-calories/" target="_blank" rel="noopener">lihoteasg.org</a>, an unofficial fan site that gives ranges (e.g. 150–250 kcal) for a regular cup. The app uses the middle of each range and tags them Estimate. Calories only; sugar level isn't stated.</p>
         <p><b>Open Food Facts</b>${foodDb.packaged ? ` · ${foodDb.packaged.length.toLocaleString("en-SG")} packaged products` : ""}: data from <a href="https://world.openfoodfacts.org" target="_blank" rel="noopener">openfoodfacts.org</a>, available under the <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener">Open Database License</a>. Refreshed weekly.</p>
         ${counts.est ? `<p><b>Estimates</b> · ${counts.est} items from chains that don't publish nutrition data (e.g. Jollibee, Burger King, bubble tea shops), shown with an Estimate tag. Most are rough values from general knowledge, written by the AI assistant that built this app, not from a published source. Two (Stuff'd, Potato Corner) come from third-party sites, named on the item. Treat them as a starting point and edit them after logging if you know better.</p>` : ""}
@@ -2220,7 +2224,7 @@ const VIEWS = {
       <button class="secondary" style="margin-top:0" data-act="about-data">Where the nutrition numbers come from</button>
       <button class="secondary" id="signOutBtn" style="margin-top:22px">Sign out</button>
       <button class="secondary danger" data-act="delete-account">Delete my account</button>
-      <p class="note">Nutrition data from HPB SG FoodID, McDonald's, KFC, Subway and 7-Eleven Singapore, Ya Kun and Open Food Facts. Tap "Where the nutrition numbers come from" for details and credits.</p>`;
+      <p class="note">Nutrition data from HPB SG FoodID, McDonald's, KFC, Subway, 7-Eleven and Five Guys Singapore, Ya Kun, Texas Chicken (Malaysia), Guzman y Gomez (Australia) and Open Food Facts. Tap "Where the nutrition numbers come from" for details and credits.</p>`;
     $("#autoGoals", body).addEventListener("click", () => {
       const a = goalsFor(num($("#gKcal", body).value) || 1800);
       $("#gProtein", body).value = a.protein; $("#gCarbs", body).value = a.carbs; $("#gFat", body).value = a.fat;
