@@ -195,12 +195,24 @@ function subscribeProfile() {
       renderAll();
       if (!state.draftChecked) { state.draftChecked = true; setTimeout(restoreDraftAtStart, 0); }
       if (!snap.metadata.fromCache && !state.profileChecked) { state.profileChecked = true; afterProfileLoad(); }
+      // New accounts get the app tutorial the first time they open the app.
+      if (state.profile.tourDone === false && !state.tourTried) {
+        state.tourTried = true;
+        const uid = state.user.uid;
+        // Waits until the home screen is showing (e.g. a restored unfinished screen has been closed).
+        const tryStart = () => {
+          if (state.user?.uid !== uid || state.profile?.tourDone !== false || tour.active) return;
+          if ($("#appScreen").hidden || sheetOpen() || confirmOpen) { setTimeout(tryStart, 700); return; }
+          startTour();
+        };
+        setTimeout(tryStart, 800);
+      }
       return;
     }
     if (state.signingUp || snap.metadata.fromCache) return;
     // Signed in but no profile yet (e.g. created in the Firebase console): make a default one.
     const email = state.user.email || "";
-    const profile = { username: email.split("@")[0] || "Me", email, goals: goalsFor(1800), recents: [], customFoods: [], createdAt: new Date().toISOString() };
+    const profile = { username: email.split("@")[0] || "Me", email, goals: goalsFor(1800), recents: [], customFoods: [], tourDone: false, createdAt: new Date().toISOString() };
     try { await fb.setDoc(ref, profile); } catch (e) { console.error(e); }
   }, (e) => {
     console.error(e);
@@ -227,6 +239,8 @@ function ensureMonthSubs() {
 }
 
 function stopSubscriptions() {
+  endTour({ save: false });
+  state.tourTried = false;
   state.profileUnsub?.(); state.profileUnsub = null;
   state.profileChecked = false;
   for (const unsub of state.monthSubs.values()) unsub();
@@ -1300,6 +1314,7 @@ function navPush() {
   try { history.pushState({ gctDepth: navDepth }, ""); } catch { /* ignore */ }
 }
 window.addEventListener("popstate", (e) => {
+  if (tourOnPop()) return; // during the tutorial, back goes to the previous step
   if (confirmOpen) { confirmOpen(); return; } // back closes an open "are you sure?" pop-up only
   const d = e.state?.gctDepth || 0;
   if (d >= navDepth) { navDepth = d; return; }
@@ -1366,6 +1381,7 @@ function restoreDraftAtStart() {
 }
 
 function openSheet(mealId, view = "add", arg) {
+  if (tour.active) return; // nothing opens behind the tutorial
   sheet.meal = mealId || (ymd(state.selectedDate) === todayKey() ? mealForNow() : sheet.meal);
   sheet.stack = [];
   sheet.base = navDepth;
@@ -2746,7 +2762,7 @@ const VIEWS = {
       <div class="section-label">Colour theme</div>
       <div class="schemes" id="schemes">${SCHEMES.map((c) => `<button data-scheme="${c.id}" class="${c.id === currentScheme() ? "on" : ""}" aria-pressed="${c.id === currentScheme()}"><i style="background:linear-gradient(135deg, ${c.swatch[0]}, ${c.swatch[1]})"></i>${c.name}</button>`).join("")}</div>
       <div class="section-label">Daily goals</div>
-      <div class="form">
+      <div class="form" id="tgGoals">
         ${f("gKcal", "Calories (kcal)", g.kcal)}
         ${f("gProtein", "Protein (g)", g.protein)}
         ${f("gCarbs", "Carbs (g)", g.carbs)}
@@ -2760,6 +2776,9 @@ const VIEWS = {
       <div class="section-label">Notifications</div>
       <div class="kv"><div><span>Reminders</span><b>${esc(notifySummary())}</b></div></div>
       <button class="secondary" data-act="notifications">Notification settings</button>
+      <div class="section-label">App tutorial</div>
+      <button class="secondary" style="margin-top:0" id="tourStart">Start the tutorial</button>
+      <p class="note">A quick walk-through of every button and where everything is. Nothing can be changed while it runs.</p>
       <div class="section-label">Your data</div>
       <button class="secondary" style="margin-top:0" id="exportCsv">Download my log as a spreadsheet (CSV)</button>
       <button class="secondary" id="backupJson">Download a full backup</button>
@@ -2771,6 +2790,7 @@ const VIEWS = {
       <button class="secondary" id="signOutBtn" style="margin-top:22px">Sign out</button>
       <button class="secondary danger" data-act="delete-account">Delete my account</button>
       <p class="note">Nutrition data from HPB SG FoodID, McDonald's, KFC, Subway, 7-Eleven and Five Guys Singapore, Ya Kun and Open Food Facts, with estimates for chains that publish no Singapore figures. Tap "Where the nutrition numbers come from" for details and credits.</p>`;
+    $("#tourStart", body).addEventListener("click", () => startTour());
     $("#autoGoals", body).addEventListener("click", () => {
       const a = goalsFor(num($("#gKcal", body).value) || 1800);
       $("#gProtein", body).value = a.protein; $("#gCarbs", body).value = a.carbs; $("#gFat", body).value = a.fat;
@@ -3126,6 +3146,218 @@ function confirmDialog(title, text, confirmLabel = "Remove") {
   });
 }
 
+// ---------- App tutorial ----------
+// A guided tour that spotlights each part of the app in turn. While it runs, everything behind
+// it is locked: the app is made inert, a full-screen layer catches every tap, scroll and swipe,
+// and only the tour's own Back / Next / End buttons (and their keys) respond. The tour never
+// saves anything except "tutorial done" on the profile.
+const TOUR_STEPS = [
+  { title: "Welcome! 👋", text: "This quick tour shows what every button does and where everything happens. Tap Next to go on, or End tutorial at any time to skip the rest. Nothing can be changed while the tour is running." },
+  { sel: ".week", title: "Pick a day", text: "Tap a day to see and log that day. The arrows move a week back or forward (weeks start on Monday). The three dots under each day are breakfast, lunch and dinner: filled when logged, a ring when not." },
+  { sel: "#calBtn", title: "Calendar", text: "Opens a month calendar so you can jump to any date. You can also type a date in. When you're on another day, a “Back to today” button appears under the title." },
+  { sel: "#cycleBtn", title: "Period tracker", text: "Log when a period starts and ends, plus daily flow, symptoms and mood. It predicts your next period and shows each phase of your cycle in colour. Turn it off in Profile if you don't need it." },
+  { sel: "#profileBtn", title: "Profile and settings", text: "Your photo, username, email, daily goals, colour theme, reminders, backups and this tutorial. We'll look inside in a moment." },
+  { sel: "#bars", title: "Today's totals", text: "Calories, protein, carbs, fat and sugar for the selected day, compared with your goals. The bars fill up as you log food and turn red if you go over." },
+  { sel: "#meals", title: "Your meals", text: "Breakfast, lunch, dinner and supper. Tap + on a meal to add food to it. Tap a logged item to edit it, or swipe it left to delete (you can Undo straight after)." },
+  { sel: "#weight", title: "Weight", text: "Tap to log your weight for the day, once in the day and once at night. The graphs are in Statistics." },
+  { sel: "#recs", title: "Ideas for your next meal", text: "Suggestions that fit the calories and protein you have left today. Tap one to log it." },
+  { sel: "#summary", title: "Day summary", text: "Everything for the selected day at a glance: calories left, sugar, sodium and how much you spent." },
+  { sel: "#fabScan", title: "Scan", text: "Scan a barcode on packaged food with your camera, or pick a photo of one, to log it with its label nutrition." },
+  { sel: "#fabManual", title: "Manual", text: "Opens food search to log anything: hawker food, chains, drinks and packaged products." },
+  { sel: "#fabHistory", title: "History", text: "Your past days and how they compared with your goals." },
+  { sel: "#fabStats", title: "Statistics", text: "Charts of your spending and weight over a week, month, year and more." },
+  { view: ["add"], sel: ".sheet-head", title: "Panels", text: "Screens like this slide up from the bottom. Close one with ✕, by dragging it down, or with your phone's back button. Anything you were typing is kept for 2 minutes in case you closed it by accident." },
+  { view: ["add"], sel: "#mealTabs", title: "Which meal", text: "Choose the meal you're logging into. It starts on the meal for the time of day." },
+  { view: ["add"], sel: ".modes", title: "Other ways to log", text: "Scan a barcode, Quick add (just calories, with an optional price), or Manual for full nutrition details of your own food." },
+  { view: ["add"], sel: ".search", title: "Search", text: "Type a food, drink or brand. Each result shows where its numbers come from: Official, From the product label, or Estimate." },
+  { view: ["add"], sel: "#chips", title: "Categories", text: "Browse by category, your Favourites and your own saved foods." },
+  { view: ["stats", "spend"], sel: "#statTabs", title: "Spending and weight", text: "Switch between your spending and your weight." },
+  { view: ["stats", "spend"], sel: "#statBody", title: "Charts", text: "Pick Day, Week, Month or Year, filter spending by food type, and use the arrows to look further back. Weight shows Avg, Low or High of your day and night readings." },
+  { view: ["profile"], sel: ".photo-row", title: "Your profile", text: "Add a photo, and change your username or email underneath." },
+  { view: ["profile"], sel: ".cy-settings", title: "Period tracker settings", text: "Turn the tracker on or off, set reminders before and on your expected period, pick the colour of each phase, or reset it (confirmed by email)." },
+  { view: ["profile"], sel: "#schemes", title: "Colour theme", text: "Purple, baby pink or baby blue." },
+  { view: ["profile"], sel: "#tgGoals", title: "Daily goals", text: "Set your calorie and nutrient goals. The button below can work out protein, carbs and fat from your calories." },
+  { view: ["profile"], sel: '[data-act="notifications"]', title: "Reminders", text: "Get a reminder at mealtimes if you haven't logged yet." },
+  { view: ["profile"], sel: "#exportCsv", title: "Your data", text: "Download your log as a spreadsheet, make a full backup, or restore one." },
+  { view: ["profile"], sel: "#tourStart", title: "Replay this tutorial", text: "Start the tutorial again from here whenever you like." },
+  { title: "You're all set! 🎉", text: "Start by tapping + on a meal or the Manual button. Enjoy!" },
+];
+const tour = { active: false, i: 0, order: [], el: null, timer: null, swallow: false, view: null, focusBefore: null };
+const LOCK_IDS = ["appScreen", "scrim", "sheet", "toast", "authScreen"];
+
+function tourTarget(step) {
+  if (!step.sel) return null;
+  const el = document.querySelector(step.sel);
+  if (!el || el.closest("[hidden]") || !el.getClientRects().length) return null;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 ? el : null;
+}
+
+// Opens a sheet screen for the tour without touching history or saved typing.
+function tourSheet(view) {
+  const key = view ? view.join(":") : null;
+  if (key === tour.view) return;
+  tour.view = key;
+  stopCamera();
+  sheet.stack = [];
+  if (!view) { hideSheet(); return; }
+  sheet.meal = ymd(state.selectedDate) === todayKey() ? mealForNow() : sheet.meal;
+  $("#scrim").classList.add("open");
+  $("#sheet").classList.add("open");
+  $("#sheetBack").hidden = true;
+  const body = $("#sheetBody");
+  body.scrollTop = 0;
+  VIEWS[view[0]](body, view[1]);
+}
+
+function tourGo(dir) {
+  if (!tour.active) return;
+  let i = tour.i + dir;
+  while (i >= 0 && i < TOUR_STEPS.length) {
+    const s = TOUR_STEPS[i];
+    tourSheet(s.view || null);
+    if (!s.sel || tourTarget(s)) break; // skip steps whose part isn't on screen (e.g. tracker turned off)
+    i += dir;
+  }
+  if (i < 0) return;
+  if (i >= TOUR_STEPS.length) { endTour(); return; }
+  tour.i = i;
+  const s = TOUR_STEPS[i], target = tourTarget(s);
+  // Tall sections scroll so their top shows; others are centred.
+  if (target) target.scrollIntoView({ block: target.getBoundingClientRect().height > window.innerHeight * 0.6 ? "start" : "center", inline: "nearest", behavior: "instant" });
+  const pos = tour.order.indexOf(i);
+  const last = i === TOUR_STEPS.length - 1;
+  const card = tour.el.querySelector(".tour-card");
+  card.innerHTML = `<div class="tour-count">${pos < 0 ? "" : `${pos + 1} of ${tour.order.length}`}</div>
+    <h4 id="tourT">${esc(s.title)}</h4><p id="tourX">${esc(s.text)}</p>
+    <div class="tour-btns">
+      ${last ? "<span></span>" : '<button class="tour-end" data-tour="end">End tutorial</button>'}
+      <span class="tour-nav">${i > 0 ? '<button class="secondary" data-tour="back">Back</button>' : ""}<button class="primary" data-tour="next">${last ? "Finish" : "Next"}</button></span>
+    </div>`;
+  tourPlace();
+  setTimeout(tourPlace, 320); // again once a panel has finished sliding up
+  card.querySelector('[data-tour="next"]').focus({ preventScroll: true });
+}
+
+// Draws the spotlight around the current target and puts the card next to it.
+function tourPlace() {
+  if (!tour.active) return;
+  const s = TOUR_STEPS[tour.i], target = tourTarget(s);
+  const hole = tour.el.querySelector(".tour-hole"), card = tour.el.querySelector(".tour-card");
+  const vw = window.innerWidth, vh = window.innerHeight, pad = 6, m = 8;
+  let r = null;
+  if (target) {
+    const b = target.getBoundingClientRect();
+    r = { top: Math.max(m, b.top - pad), left: Math.max(m, b.left - pad), right: Math.min(vw - m, b.right + pad), bottom: Math.min(vh - m, b.bottom + pad) };
+    if (r.bottom <= r.top || r.right <= r.left) r = null;
+  }
+  if (r) Object.assign(hole.style, { top: r.top + "px", left: r.left + "px", width: r.right - r.left + "px", height: r.bottom - r.top + "px", opacity: "1" });
+  else Object.assign(hole.style, { top: vh / 2 + "px", left: vw / 2 + "px", width: "0px", height: "0px", opacity: "1" });
+  const w = Math.min(380, vw - 24), h = card.offsetHeight;
+  let top;
+  if (!r) top = (vh - h) / 2;
+  else if (vh - r.bottom >= h + 24) top = r.bottom + 12;
+  else if (r.top >= h + 24) top = r.top - h - 12;
+  else top = (r.top + r.bottom) / 2 > vh / 2 && r.bottom - r.top < vh * 0.6 ? 12 : vh - h - 12; // tall sections: card at the bottom, so their top shows
+  Object.assign(card.style, { width: w + "px", left: (vw - w) / 2 + "px", top: Math.max(12, Math.min(vh - h - 12, top)) + "px" });
+}
+
+function tourKey(e) {
+  if (!tour.active) return;
+  const card = tour.el.querySelector(".tour-card");
+  const btns = [...card.querySelectorAll("button")];
+  if (e.key === "Tab") {
+    const k = btns.indexOf(document.activeElement);
+    const n = (k + (e.shiftKey ? -1 : 1) + btns.length) % btns.length;
+    btns[k < 0 ? 0 : n]?.focus();
+  } else if (e.key === "ArrowRight") tourGo(1);
+  else if (e.key === "ArrowLeft") { if (tour.i > 0) tourGo(-1); }
+  else if (e.key === "Escape") endTour();
+  else if ((e.key === "Enter" || e.key === " ") && card.contains(document.activeElement) && !e.repeat) document.activeElement.click();
+  e.preventDefault();
+  e.stopImmediatePropagation();
+}
+function tourKeyUp(e) { if (tour.active) { e.preventDefault(); e.stopImmediatePropagation(); } }
+const tourBlock = (e) => { if (tour.active && e.cancelable) e.preventDefault(); };
+
+async function startTour() {
+  if (tour.active || !state.user || $("#appScreen").hidden) return;
+  if (confirmOpen) return;
+  tour.active = true; // claim it now so a second tap can't start two
+  if (sheetOpen()) { closeSheet({ keepDraft: true }); await new Promise((r) => setTimeout(r, 400)); }
+  if (!state.user) { tour.active = false; return; }
+  state.selectedDate = new Date(); renderAll();
+  window.scrollTo(0, 0);
+  // Steps on the main screen whose part is showing, plus every panel step: used for "3 of 25".
+  tour.order = TOUR_STEPS.map((s, k) => (!s.sel || s.view || tourTarget(s) ? k : -1)).filter((k) => k >= 0);
+  tour.focusBefore = document.activeElement;
+  tour.view = null; tour.i = -1;
+  const el = document.createElement("div");
+  el.className = "tour";
+  el.innerHTML = `<div class="tour-hole"></div><div class="tour-card" role="dialog" aria-modal="true" aria-labelledby="tourT" aria-describedby="tourX" aria-live="polite"></div>`;
+  tour.el = el;
+  for (const id of LOCK_IDS) document.getElementById(id)?.setAttribute("inert", "");
+  document.body.append(el);
+  document.documentElement.classList.add("touring");
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-tour]");
+    if (!b) return;
+    const a = b.dataset.tour;
+    if (a === "next") tourGo(1);
+    else if (a === "back") tourGo(-1);
+    else endTour();
+  });
+  for (const t of ["wheel", "touchmove"]) el.addEventListener(t, tourBlock, { passive: false });
+  el.addEventListener("contextmenu", tourBlock);
+  window.addEventListener("keydown", tourKey, true);
+  window.addEventListener("keyup", tourKeyUp, true);
+  window.addEventListener("resize", tourPlace);
+  tour.timer = setInterval(tourPlace, 250); // follows anything that moves (e.g. data arriving)
+  // The phone's back button goes to the previous step (see the popstate handler).
+  try { history.pushState(history.state, ""); } catch { /* ignore */ }
+  tourGo(1);
+  requestAnimationFrame(() => el.classList.add("show"));
+}
+
+// Called from the popstate handler. Returns true when the tour handled the back press.
+function tourOnPop() {
+  if (tour.swallow) { tour.swallow = false; return true; }
+  if (!tour.active || !tour.el) return false;
+  try { history.pushState(history.state, ""); } catch { /* ignore */ }
+  if (tour.i > 0) tourGo(-1);
+  return true;
+}
+
+// Ends the tour and goes back to the home screen. save=false when signing out.
+function endTour({ save = true } = {}) {
+  if (!tour.active) return;
+  tour.active = false;
+  clearInterval(tour.timer);
+  window.removeEventListener("keydown", tourKey, true);
+  window.removeEventListener("keyup", tourKeyUp, true);
+  window.removeEventListener("resize", tourPlace);
+  const el = tour.el; tour.el = null;
+  el.classList.remove("show");
+  setTimeout(() => el.remove(), 200);
+  document.documentElement.classList.remove("touring");
+  for (const id of LOCK_IDS) document.getElementById(id)?.removeAttribute("inert");
+  stopCamera();
+  sheet.stack = [];
+  hideSheet();
+  tour.view = null;
+  tour.swallow = true;
+  try { history.back(); } catch { tour.swallow = false; }
+  setTimeout(() => { tour.swallow = false; }, 1000);
+  if (save && state.user) {
+    if (state.profile) state.profile.tourDone = true;
+    state.selectedDate = new Date();
+    renderAll();
+    window.scrollTo(0, 0);
+    updateProfile({ tourDone: true }).catch(() => {});
+  }
+  try { tour.focusBefore?.focus?.({ preventScroll: true }); } catch { /* ignore */ }
+}
+
 // ---------- Sign in / sign up / forgot password ----------
 const AUTH_ERRORS = {
   "auth/invalid-credential": "That username or password is wrong.",
@@ -3218,7 +3450,7 @@ function renderAuthView(view, msg) {
         const cred = await fb.signUp(fb.auth, email, pw);
         const u = cred.user.uid;
         await fb.setDoc(fb.doc(`usernames/${username.toLowerCase()}`), { uid: u, email });
-        await fb.setDoc(fb.doc(`users/${u}`), { username, email, goals: goalsFor(kcal), recents: [], customFoods: [], createdAt: new Date().toISOString() });
+        await fb.setDoc(fb.doc(`users/${u}`), { username, email, goals: goalsFor(kcal), recents: [], customFoods: [], tourDone: false, createdAt: new Date().toISOString() });
       } catch (err) {
         authView("signup", { text: authError(err) });
       } finally {

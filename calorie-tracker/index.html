@@ -292,7 +292,8 @@
   .sel:focus { border-color: var(--purple); }
   .sel-sm { width: auto; min-width: 96px; padding: 10px 12px; }
   .nrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; flex-wrap: wrap; }
-  .note { font-size: 12px; color: var(--ink-3); line-height: 1.5; margin-top: 10px; }
+  .note { font-size: 12px; color: var(--ink-3); line-height: 1.5; margin-top: 10px; overflow-wrap: break-word; }
+  .note b, .auth-card b, .sheet-body p b { overflow-wrap: anywhere; }
   .kv { background: var(--card); border-radius: 16px; padding: 4px 14px; }
   .kv div { display: flex; justify-content: space-between; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
   .kv div:last-child { border-bottom: 0; }
@@ -491,6 +492,19 @@
   .cy-sel-title b { color: var(--ink); }
   .cy-sel-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .cy-sel-btns .secondary { margin: 0; flex: 1 1 140px; padding: 11px; font-size: 14px; }
+  /* App tutorial */
+  html.touring { overflow: hidden; }
+  .tour { position: fixed; inset: 0; z-index: 80; opacity: 0; transition: opacity .2s; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent; }
+  .tour.show { opacity: 1; }
+  .tour-hole { position: fixed; border-radius: 16px; box-shadow: 0 0 0 200vmax rgba(10,5,30,.62); outline: 2px solid rgba(255,255,255,.85); outline-offset: 0; pointer-events: none; transition: top .25s, left .25s, width .25s, height .25s; }
+  .tour-card { position: fixed; background: var(--card); color: var(--ink); border-radius: 20px; padding: 16px 16px 14px; box-shadow: 0 16px 40px rgba(0,0,0,.35); transition: top .25s; }
+  .tour-count { font-size: 12px; font-weight: 600; color: var(--purple); letter-spacing: .02em; }
+  .tour-card h4 { margin: 4px 0 6px; font-family: var(--font-display); font-size: 18px; }
+  .tour-card p { margin: 0; font-size: 14.5px; line-height: 1.45; color: var(--ink-2); }
+  .tour-btns { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 14px; }
+  .tour-end { background: none; color: var(--ink-3); font-weight: 600; font-size: 14px; padding: 10px 4px; }
+  .tour-nav { display: flex; gap: 8px; }
+  .tour-nav .primary, .tour-nav .secondary { width: auto; margin: 0; padding: 10px 18px; font-size: 15px; border-radius: 14px; }
   .confirm-wrap { position: fixed; inset: 0; z-index: 60; background: var(--scrim); display: grid; place-items: center; padding: 24px; opacity: 0; transition: opacity .18s; }
   .confirm-wrap.show { opacity: 1; }
   .confirm-box { width: 100%; max-width: 340px; background: var(--card); border-radius: 20px; padding: 20px 18px 16px; box-shadow: 0 20px 50px rgba(0,0,0,.3); transform: scale(.96); transition: transform .18s; }
