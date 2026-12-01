@@ -152,7 +152,7 @@ function dayData(dateKey) {
   const d = state.months[monthOf(dateKey)]?.days?.[dateKey] || {};
   const out = {};
   for (const meal of MEALS) out[meal.id] = Array.isArray(d[meal.id]) ? d[meal.id] : [];
-  for (const k of ["weight", "wAm", "wPm"]) if (d[k] !== undefined) out[k] = d[k];
+  for (const k of ["weight", "wAm", "wPm", "cy"]) if (d[k] !== undefined) out[k] = d[k];
   return out;
 }
 
@@ -407,13 +407,20 @@ const dayDiff = (a, b) => Math.round((parseYmd(b) - parseYmd(a)) / 86400000);
 function cycleCfg() {
   const c = state.profile?.cycle || {};
   const starts = [...new Set((c.starts || []).filter(isYmdStr))].sort();
-  const periodLen = Math.min(10, Math.max(2, Math.round(num(c.period)) || PERIOD_DEFAULT));
+  // Logged last days of bleeding: { start: end }, kept only when within 14 days of that start.
+  const ends = {};
+  for (const [st, en] of Object.entries(c.ends || {})) if (starts.includes(st) && isYmdStr(en) && en >= st && dayDiff(st, en) <= 13) ends[st] = en;
+  const plens = starts.filter((st) => ends[st]).map((st) => dayDiff(st, ends[st]) + 1);
+  const recentP = plens.slice(-6);
+  const autoP = recentP.length ? Math.round(recentP.reduce((a, b) => a + b, 0) / recentP.length) : null;
+  const manualP = num(c.period) >= 2 && num(c.period) <= 10 ? Math.round(num(c.period)) : null;
+  const periodLen = Math.min(10, Math.max(2, autoP || manualP || PERIOD_DEFAULT));
   const lens = [];
   for (let i = 1; i < starts.length; i++) { const d = dayDiff(starts[i - 1], starts[i]); if (d >= 15 && d <= 60) lens.push(d); }
   const recent = lens.slice(-6);
   const auto = recent.length ? Math.round(recent.reduce((a, b) => a + b, 0) / recent.length) : null;
   const manual = num(c.cycle) >= 18 && num(c.cycle) <= 60 ? Math.round(num(c.cycle)) : null;
-  return { starts, periodLen, cycleLen: manual || auto || CYCLE_DEFAULT, auto, manual, cycles: lens.length };
+  return { starts, ends, periodLen, autoP, manualP, plens, lens, cycleLen: manual || auto || CYCLE_DEFAULT, auto, manual, cycles: lens.length };
 }
 
 // Where a date falls in the cycle, or null before the first logged period.
@@ -437,7 +444,8 @@ function cycleInfo(dateKey, cfg = cycleCfg()) {
     const base = shiftDay(t, 1), d = dayDiff(base, dateKey), k = Math.floor(d / L);
     start = shiftDay(base, k * L); day = d - k * L + 1; rolled = true;
   } else if (day > L) { const k = Math.floor((day - 1) / L); start = shiftDay(start, k * L); day -= k * L; rolled = true; }
-  const P = Math.min(cfg.periodLen, L - 10);
+  // A logged cycle with a logged end uses its real length; predicted cycles use the average.
+  const P = Math.min(!rolled && cfg.ends[start] ? dayDiff(start, cfg.ends[start]) + 1 : cfg.periodLen, L - 10);
   const ov = Math.max(P + 3, L - 14);
   const fertile = [Math.max(P + 1, ov - 5), ov + 1];
   let phase, from, to;
@@ -549,7 +557,33 @@ const PHASES = {
 
 const cycleIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/><path d="M12 12.2c1.6 2 2.6 3.4 2.6 4.6a2.6 2.6 0 0 1-5.2 0c0-1.2 1-2.6 2.6-4.6z" fill="#e5484d" stroke="#e5484d" stroke-width="1"/></svg>';
 
-const cyc = { y: 0, m: 0, sel: null };
+const cyc = { y: 0, m: 0, sel: null, logs: {} };
+
+// Daily log, stored on the day in the month document as day.cy = { f: flow, s: [symptoms], m: [moods] }.
+const CY_FLOW = [["spotting", "Spotting"], ["light", "Light"], ["medium", "Medium"], ["heavy", "Heavy"]];
+const CY_SYMPTOMS = [["cramps", "Cramps"], ["headache", "Headache"], ["bloating", "Bloating"], ["breasts", "Tender breasts"], ["back", "Back pain"], ["acne", "Acne"],
+  ["tired", "Tiredness"], ["cravings", "Cravings"], ["nausea", "Nausea"], ["sleep", "Poor sleep"]];
+const CY_MOODS = [["happy", "Happy"], ["calm", "Calm"], ["sensitive", "Sensitive"], ["irritable", "Irritable"], ["anxious", "Anxious"], ["sad", "Sad"], ["swings", "Mood swings"]];
+const cyLog = (k) => cyc.logs[k] || state.months[monthOf(k)]?.days?.[k]?.cy || null;
+const hasLog = (l) => !!(l && (l.f || (l.s || []).length || (l.m || []).length));
+
+async function loadCycleLogs(first, last) {
+  try {
+    const days = await loadRange(ymd(first), ymd(last));
+    for (const [k, d] of days) if (d.cy) cyc.logs[k] = d.cy;
+  } catch { /* offline and not cached: the calendar still works without the marks */ }
+}
+
+// Saves only the cy field of that day, so food and weight logged that day are never touched.
+function saveCycleLog(k, log) {
+  const clean = { f: log.f || null, s: [...new Set(log.s || [])], m: [...new Set(log.m || [])] };
+  cyc.logs[k] = clean;
+  const month = monthOf(k);
+  const cached = state.months[month];
+  if (cached?.days?.[k]) cached.days[k] = { ...cached.days[k], cy: clean };
+  const path = monthPath(month);
+  return queueWrite(path, () => fb.setDoc(fb.doc(path), { month, days: { [k]: { cy: clean } }, updatedAt: new Date().toISOString() }, { merge: true }));
+}
 
 // Phase colours (Profile -> Period tracker). Stored as names in profile.cycleColors.
 const CY_COLORS = [["red", "Red", "#e5484d"], ["orange", "Orange", "#f97316"], ["yellow", "Yellow", "#eab308"], ["green", "Green", "#22c55e"], ["teal", "Teal", "#0d9488"],
@@ -609,10 +643,16 @@ function renderCycleMonth() {
     const info = cycleInfo(k, cfg);
     const ph = info ? PHASES[info.phase] : null;
     const cls = ["cy-cell", ph ? ph.cls : "", info?.predicted ? "pred" : "", k === today ? "today" : "", k === cyc.sel ? "sel" : "", starts.has(k) ? "start" : ""].filter(Boolean).join(" ");
-    html += `<button class="${cls}" data-cy="${k}" aria-label="${esc(prettyDate(k, { weekday: "long", day: "numeric", month: "long" }))}${info ? `, cycle day ${info.day}, ${ph.name}` : ""}"><b>${n}</b>${info ? `<small>${info.phase === "late" ? (info.lateBy ? `+${info.lateBy}` : "due") : info.day}</small>` : ""}</button>`;
+    html += `<button class="${cls}" data-cy="${k}" aria-label="${esc(prettyDate(k, { weekday: "long", day: "numeric", month: "long" }))}${info ? `, cycle day ${info.day}, ${ph.name}` : ""}"><b>${n}</b>${info ? `<small>${info.phase === "late" ? (info.lateBy ? `+${info.lateBy}` : "due") : info.day}</small>` : ""}${(() => { const l = cyLog(k); return hasLog(l) ? `<i class="cy-mark${l.f ? ` flow-${esc(l.f)}` : ""}" aria-hidden="true"></i>` : ""; })()}${cfg.ends[cfg.starts.filter((st) => st <= k).pop()] === k ? '<i class="cy-endmark" aria-hidden="true"></i>' : ""}</button>`;
   }
   grid.innerHTML = html;
   renderCycleDay();
+  // Fetch the month's logs once, then redraw with their marks.
+  const key = `${y}-${m}`;
+  if (!cyc.loaded?.has(key)) {
+    (cyc.loaded ||= new Set()).add(key);
+    loadCycleLogs(first, last).then(() => { if (cyc.y === y && cyc.m === m && $("#cyGrid")) renderCycleMonth(); });
+  }
 }
 
 function renderCycleDay() {
@@ -622,20 +662,39 @@ function renderCycleDay() {
   const k = cyc.sel || todayKey();
   const info = cycleInfo(k, cfg);
   const isStart = cfg.starts.includes(k);
+  const owner = cfg.starts.filter((st) => st <= k).pop();
+  const isEnd = owner && cfg.ends[owner] === k;
+  const canEnd = owner && !isStart && k <= todayKey() && dayDiff(owner, k) <= 13 && !isEnd;
   const title = esc(prettyDate(k, { weekday: "long", day: "numeric", month: "long" }));
-  const actions = `<div class="row2">
-      ${isStart ? `<button class="secondary danger" data-cyact="remove">Remove this period start</button>` : k <= todayKey() ? `<button class="secondary" data-cyact="start">Mark as period start</button>` : ""}
+  const btns = [];
+  if (isStart) btns.push(`<button class="secondary danger" data-cyact="remove">Remove this period start</button>`);
+  else if (k <= todayKey()) btns.push(`<button class="secondary" data-cyact="start">Mark as period start</button>`);
+  if (isEnd) btns.push(`<button class="secondary danger" data-cyact="unend">Remove end date</button>`);
+  else if (canEnd) btns.push(`<button class="secondary" data-cyact="end">Mark as last day of period</button>`);
+  const actions = `<div class="row2">${btns.join("")}</div>`;
+  const log = cyLog(k) || {};
+  const chip = (group, id, label, on) => `<button class="cy-chip${on ? " on" : ""}" data-cylog="${group}:${id}" aria-pressed="${on}">${esc(label)}</button>`;
+  const editor = k > todayKey() ? "" : `<div class="cy-log">
+      <div class="section-label">Your log for this day</div>
+      <div class="cy-log-row"><b>Flow</b><div>${CY_FLOW.map(([id, l]) => chip("f", id, l, log.f === id)).join("")}</div></div>
+      <div class="cy-log-row"><b>Symptoms</b><div>${CY_SYMPTOMS.map(([id, l]) => chip("s", id, l, (log.s || []).includes(id))).join("")}</div></div>
+      <div class="cy-log-row"><b>Mood</b><div>${CY_MOODS.map(([id, l]) => chip("m", id, l, (log.m || []).includes(id))).join("")}</div></div>
     </div>`;
-  if (!info) { box.innerHTML = `<div class="cy-detail"><h4>${title}</h4><p class="muted" style="text-align:left">No cycle info for this day: it's before your first logged period.</p>${actions}</div>`; return; }
+  if (!info) { box.innerHTML = `<div class="cy-detail"><h4>${title}</h4><p class="muted" style="text-align:left">No cycle info for this day: it's before your first logged period.</p>${actions}${editor}</div>`; return; }
   const ph = PHASES[info.phase];
   const list = (a) => `<ul>${a.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
   const dv = isStart ? periodDeviations(cfg)[k] : null;
   const timing = !dv || dv.gap ? (dv?.gap ? `<p class="cy-timing">${dv.len} days since the period before, which is unusually ${dv.len < 15 ? "short" : "long"}; it isn't counted in your average. If you missed logging a period, add it.</p>` : "")
     : `<p class="cy-timing"><b>This period came ${timingText(dv.dev)}</b>: a ${dv.len}-day cycle vs ~${dv.expected} expected.</p>${Math.abs(dv.dev) >= 3 ? reasonsBox(dv.dev > 0) : ""}`;
+  // How long this period lasted, once its last day is logged.
+  const plen = isStart && cfg.ends[k] ? dayDiff(k, cfg.ends[k]) + 1 : null;
+  const others = plen ? cfg.starts.filter((st) => st !== k && cfg.ends[st]).map((st) => dayDiff(st, cfg.ends[st]) + 1) : [];
+  const usual = others.length ? Math.round(others.reduce((a, b) => a + b, 0) / others.length) : (cfg.manualP || PERIOD_DEFAULT);
+  const plenNote = plen ? `<p class="cy-timing"><b>Bleeding lasted ${plen} day${plen === 1 ? "" : "s"}</b>${Math.abs(plen - usual) >= 2 ? `, ${plen < usual ? "shorter" : "longer"} than your usual ~${usual}.` : "."}</p>${Math.abs(plen - usual) >= 2 ? lengthReasons(plen < usual) : ""}` : "";
   box.innerHTML = `<div class="cy-detail ${ph.cls}">
     <h4>${title}</h4>
     <div class="cy-badge"><span>${ph.icon} ${esc(ph.name)}</span><span>${info.phase === "late" ? `Cycle day ${info.day} · ${info.lateBy ? `${info.lateBy} day${info.lateBy === 1 ? "" : "s"} past the expected start` : "the day the period was expected"}` : `Cycle day ${info.day} of ~${info.L}${info.phaseLen > 1 ? ` · ${info.phase === "period" ? "period" : "phase"} day ${info.phaseDay} of ${info.phaseLen}` : ""}${info.predicted ? " · predicted" : ""}`}</span></div>
-    ${timing}
+    ${timing}${plenNote}
     <p>${esc(ph.about)}</p>
     ${info.phase === "late" && info.lateBy >= 3 ? reasonsBox(true) : ""}
     <div class="section-label">Common symptoms</div>${list(ph.symptoms)}
@@ -647,8 +706,13 @@ function renderCycleDay() {
     </div>
     <div class="section-label">Tips</div>${list(ph.tips)}
     ${actions}
+    ${editor}
   </div>`;
 }
+
+const lengthReasons = (short) => `<details class="cy-reasons"><summary>Why a period can be ${short ? "shorter" : "longer"}</summary><ul>${(short
+  ? ["Stress, illness or poor sleep", "Big changes in weight, eating or exercise", "Hormonal birth control (often makes periods lighter and shorter)", "Natural variation from cycle to cycle"]
+  : ["Stress or illness", "Starting or stopping hormonal birth control, or a copper IUD", "Hormone changes such as PCOS or thyroid problems", "Fibroids or polyps (more common later in life)", "Natural variation from cycle to cycle"]).map((r) => `<li>${esc(r)}</li>`).join("")}</ul><p>See a doctor if bleeding lasts more than 7 days, soaks a pad or tampon every hour or two, or is much heavier than usual.</p></details>`;
 
 async function saveCycle(patch) {
   const cur = state.profile?.cycle || {};
@@ -667,7 +731,23 @@ function addPeriodStart(k) {
 }
 function removePeriodStart(k) {
   const cfg = cycleCfg();
-  saveCycle({ starts: cfg.starts.filter((s) => s !== k) }).then(() => { toast("Removed"); renderCycleView(); }).catch(() => {});
+  const ends = { ...cfg.ends }; delete ends[k];
+  saveCycle({ starts: cfg.starts.filter((s) => s !== k), ends }).then(() => { toast("Removed"); renderCycleView(); }).catch(() => {});
+}
+// Marks the last day of bleeding for the period it belongs to.
+function setPeriodEnd(k) {
+  const cfg = cycleCfg();
+  const owner = cfg.starts.filter((st) => st <= k).pop();
+  if (!owner) { toast("Log when the period started first"); return; }
+  if (k > todayKey()) { toast("That date is in the future"); return; }
+  if (dayDiff(owner, k) > 13) { toast(`That's more than 2 weeks after the period that started ${prettyDate(owner)}. Log a new start instead?`); return; }
+  saveCycle({ ends: { ...cfg.ends, [owner]: k } }).then(() => { toast(`Period end saved: ${dayDiff(owner, k) + 1} day${dayDiff(owner, k) ? "s" : ""}`); renderCycleView(); }).catch(() => {});
+}
+function removePeriodEnd(k) {
+  const cfg = cycleCfg();
+  const owner = cfg.starts.filter((st) => st <= k).pop();
+  const ends = { ...cfg.ends }; delete ends[owner];
+  saveCycle({ ends }).then(() => { toast("End date removed"); renderCycleView(); }).catch(() => {});
 }
 
 function renderCycleView() {
@@ -676,20 +756,33 @@ function renderCycleView() {
   if (!head) return;
   head.innerHTML = cycleHeadline(cfg).html;
   const t = todayKey();
-  const todayIsStart = cfg.starts.includes(t);
-  $("#cyQuick").innerHTML = todayIsStart ? `<p class="note" style="text-align:center">Period start logged for today.</p>`
+  // During a logged period (no end yet, within 2 weeks of its start) the main button logs its end.
+  const last = cfg.starts[cfg.starts.length - 1];
+  const ongoing = last && !cfg.ends[last] && last <= t && dayDiff(last, t) <= 13;
+  const endedToday = last && cfg.ends[last] === t;
+  $("#cyQuick").innerHTML = ongoing
+    ? `<p class="cy-ongoing">🩸 Period day ${dayDiff(last, t) + 1} (started ${esc(prettyDate(last, { weekday: "short", day: "numeric", month: "short" }))})</p>
+       <button class="primary" data-cyact="end-today">My period ended today</button>
+       <p class="note" style="text-align:center;margin-top:6px">Started a new one instead? Use the date box below.</p>`
+    : endedToday ? `<p class="note" style="text-align:center">Period end logged for today.</p>`
+    : cfg.starts.includes(t) ? `<p class="note" style="text-align:center">Period start logged for today.</p>`
     : `<button class="primary" data-cyact="today">🩸 My period started today</button>`;
   $("#cySettings").innerHTML = `
     <div class="form">
-      <div class="field"><label for="cyPeriod">Period length (days)</label><input id="cyPeriod" type="number" inputmode="numeric" min="2" max="10" value="${cfg.periodLen}"></div>
+      <div class="field"><label for="cyPeriod">Period length (days)</label><input id="cyPeriod" type="number" inputmode="numeric" min="2" max="10" placeholder="${cfg.autoP || PERIOD_DEFAULT}" value="${cfg.autoP ? "" : cfg.manualP || ""}"${cfg.autoP ? " disabled" : ""}></div>
       <div class="field"><label for="cyLen">Cycle length (days)</label><input id="cyLen" type="number" inputmode="numeric" min="18" max="60" placeholder="${cfg.auto || CYCLE_DEFAULT}" value="${cfg.manual || ""}"></div>
     </div>
-    <p class="note">${cfg.auto ? `Your average from ${cfg.cycles} logged cycle${cfg.cycles === 1 ? "" : "s"} is <b>${cfg.auto} days</b>; it updates as you log more periods.` : "Log two or more periods and the app works out your own average cycle length. Until then it uses 28 days."} Leave cycle length empty to use the ${cfg.auto ? "average" : "default"}.</p>
+    ${cfg.lens.length || cfg.plens.length ? `<div class="cy-hist">
+      ${cfg.lens.length ? `<div><b>${cfg.auto} days</b><span>average cycle${cfg.lens.length > 1 ? ` · ${Math.min(...cfg.lens.slice(-6))}–${Math.max(...cfg.lens.slice(-6))} days` : ""}</span></div>` : ""}
+      ${cfg.plens.length ? `<div><b>${cfg.autoP} days</b><span>average period${cfg.plens.length > 1 ? ` · ${Math.min(...cfg.plens.slice(-6))}–${Math.max(...cfg.plens.slice(-6))} days` : ""}</span></div>` : ""}
+    </div>` : ""}
+    <p class="note">${cfg.autoP ? `Period length is the average of the ${cfg.plens.length} period${cfg.plens.length === 1 ? "" : "s"} you've logged an end for. ` : "Log the last day of your periods and the app learns your own period length; until then it uses the number above (5 days by default). "}${cfg.auto ? `Your average from ${cfg.cycles} logged cycle${cfg.cycles === 1 ? "" : "s"} is <b>${cfg.auto} days</b>; it updates as you log more periods.` : "Log two or more periods and the app works out your own average cycle length. Until then it uses 28 days."} Leave cycle length empty to use the ${cfg.auto ? "average" : "default"}.</p>
     <button class="secondary" data-cyact="save-settings">Save lengths</button>
-    ${cfg.starts.length ? `<div class="section-label">Logged period starts</div><ul class="top-foods">${(() => { const dvs = periodDeviations(cfg); return cfg.starts.slice().reverse().slice(0, 12).map((s) => {
+    ${cfg.starts.length ? `<div class="section-label">Logged periods</div><ul class="top-foods">${(() => { const dvs = periodDeviations(cfg); return cfg.starts.slice().reverse().slice(0, 12).map((s) => {
       const dv = dvs[s];
       const tag = !dv ? "first logged" : dv.gap ? `${dv.len}-day gap` : `${dv.len}-day cycle · <span class="${Math.abs(dv.dev) <= 2 ? "on-time" : "off-time"}">${timingText(dv.dev)}</span>`;
-      return `<li><span>${esc(prettyDate(s, { weekday: "short", day: "numeric", month: "short", year: "numeric" }))}</span><span>${tag}</span></li>`;
+      const pl = cfg.ends[s] ? ` · bled ${dayDiff(s, cfg.ends[s]) + 1}d` : "";
+      return `<li><span>${esc(prettyDate(s, { weekday: "short", day: "numeric", month: "short", year: "numeric" }))}</span><span>${tag}${pl}</span></li>`;
     }).join(""); })()}</ul>` : ""}`;
   renderCycleMonth();
 }
@@ -2412,12 +2505,12 @@ const VIEWS = {
     $("#sheetTitle").textContent = "Period tracker";
     renderMealTabs(false);
     const t = today0();
-    cyc.y = t.getFullYear(); cyc.m = t.getMonth(); cyc.sel = todayKey();
+    cyc.y = t.getFullYear(); cyc.m = t.getMonth(); cyc.sel = todayKey(); cyc.loaded = new Set();
     body.innerHTML = `
       <div id="cyHead"></div>
       <div id="cyQuick"></div>
-      <div class="cy-other"><label for="cyDate">Started on another day?</label>
-        <div class="cal-type"><input type="date" id="cyDate" max="${todayKey()}"><button class="cal-go" data-cyact="date">Save</button></div></div>
+      <div class="cy-other"><label for="cyDate">Log another day: pick the date, then Start or End</label>
+        <div class="cal-type"><input type="date" id="cyDate" max="${todayKey()}"><button class="cal-go" data-cyact="date">Start</button><button class="cal-go alt" data-cyact="date-end">End</button></div></div>
       <div class="cal-head">
         <button class="round" data-cyact="prev" aria-label="Previous month">‹</button>
         <b id="cyLabel"></b>
@@ -2432,6 +2525,17 @@ const VIEWS = {
       <div id="cySettings"></div>
       <p class="note">This is general information based on a typical cycle; bodies vary a lot. Predicted dates are estimates and aren't reliable as contraception. See a doctor if periods are very painful, very heavy, stop, or become very irregular.</p>`;
     body.addEventListener("click", (e) => {
+      const lg = e.target.closest("[data-cylog]");
+      if (lg) {
+        const [g, id] = lg.dataset.cylog.split(":");
+        const k = cyc.sel || todayKey();
+        const cur = { f: null, s: [], m: [], ...(cyLog(k) || {}) };
+        if (g === "f") cur.f = cur.f === id ? null : id;
+        else cur[g] = (cur[g] || []).includes(id) ? cur[g].filter((x) => x !== id) : [...(cur[g] || []), id];
+        saveCycleLog(k, cur).catch(() => toast("Couldn't save. Check your connection."));
+        renderCycleMonth();
+        return;
+      }
       const day = e.target.closest("[data-cy]");
       if (day) { cyc.sel = day.dataset.cy; renderCycleMonth(); $("#cyDay")?.scrollIntoView({ behavior: "smooth", block: "nearest" }); return; }
       const b = e.target.closest("[data-cyact]");
@@ -2446,13 +2550,22 @@ const VIEWS = {
         if (v > todayKey()) return toast("That date is in the future");
         addPeriodStart(v);
       }
+      else if (act === "date-end") {
+        const v = $("#cyDate", body).value;
+        if (!isYmdStr(v)) return toast("Pick the last day of bleeding");
+        setPeriodEnd(v);
+      }
+      else if (act === "end-today") setPeriodEnd(todayKey());
+      else if (act === "end") setPeriodEnd(cyc.sel);
+      else if (act === "unend") removePeriodEnd(cyc.sel);
       else if (act === "start") addPeriodStart(cyc.sel);
       else if (act === "remove") removePeriodStart(cyc.sel);
       else if (act === "save-settings") {
-        const p = Math.round(num($("#cyPeriod", body).value)), lenTxt = $("#cyLen", body).value.trim(), len = Math.round(num(lenTxt));
-        if (!(p >= 2 && p <= 10)) return toast("Period length: 2–10 days");
+        const pIn = $("#cyPeriod", body), pTxt = pIn.disabled ? "" : pIn.value.trim();
+        const p = pTxt === "" ? null : Math.round(num(pTxt)), lenTxt = $("#cyLen", body).value.trim(), len = Math.round(num(lenTxt));
+        if (p !== null && !(p >= 2 && p <= 10)) return toast("Period length: 2–10 days");
         if (lenTxt !== "" && !(len >= 18 && len <= 60)) return toast("Cycle length: 18–60 days");
-        saveCycle({ period: p, cycle: lenTxt === "" ? null : len }).then(() => { toast("Saved"); renderCycleView(); }).catch(() => {});
+        saveCycle({ ...(pIn.disabled ? {} : { period: p }), cycle: lenTxt === "" ? null : len }).then(() => { toast("Saved"); renderCycleView(); }).catch(() => {});
       }
     });
     renderCycleView();
@@ -3342,6 +3455,7 @@ async function restoreBackup(b) {
     for (const [date, day] of Object.entries(v.days)) {
       days[date] = Object.fromEntries(MEALS.map((m) => [m.id, Array.isArray(day?.[m.id]) ? day[m.id] : []]));
       for (const k of ["weight", "wAm", "wPm"]) if (typeof day?.[k] === "number" && day[k] > 0) days[date][k] = day[k];
+      if (day?.cy && typeof day.cy === "object") days[date].cy = day.cy;
     }
     const path = monthPath(month);
     await queueWrite(path, () => fb.setDoc(fb.doc(path), { month, days, updatedAt: new Date().toISOString() }, { merge: true }));
