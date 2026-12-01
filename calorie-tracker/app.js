@@ -3,7 +3,7 @@
 // Firestore layout (see firestore.rules):
 //   users/{uid}                  { username, email, goals, recents[], customFoods[], createdAt }
 //   users/{uid}/months/{YYYY-MM} { month, days: { "YYYY-MM-DD": { breakfast[], lunch[], dinner[], supper[] } } }
-//   usernames/{lowercase name}   { uid }   keeps usernames unique (no email: anyone can read these)
+//   usernames/{lowercase name}   { uid, email }   lets people sign in with a username
 // One document per user per month: 10 years is about 120 documents per person.
 const firebaseConfig = self.FIREBASE_CONFIG;      // set in firebase-config.js
 const VAPID_KEY = self.FIREBASE_VAPID_KEY || ""; // Web Push public key, also in firebase-config.js
@@ -2929,7 +2929,7 @@ const VIEWS = {
       try {
         const to = await requestEmailChange($("#neEmail", body).value.trim(), $("#nePw", body).value);
         msg.className = "form-msg ok";
-        msg.textContent = `Confirmation link sent to ${to}. Open it to finish the change (check spam too). After that, sign in with your new email once, after that you sign in with the new email.`;
+        msg.textContent = `Confirmation link sent to ${to}. Open it to finish the change (check spam too). After that, sign in with your new email once, then your username works again as usual.`;
       } catch (err) {
         msg.className = "form-msg err";
         msg.textContent = err.message || authError(err);
@@ -3364,9 +3364,9 @@ function endTour({ save = true } = {}) {
 
 // ---------- Sign in / sign up / forgot password ----------
 const AUTH_ERRORS = {
-  "auth/invalid-credential": "That email or password is wrong.",
-  "auth/wrong-password": "That email or password is wrong.",
-  "auth/user-not-found": "That email or password is wrong.",
+  "auth/invalid-credential": "That username or password is wrong.",
+  "auth/wrong-password": "That username or password is wrong.",
+  "auth/user-not-found": "That username or password is wrong.",
   "auth/invalid-email": "That email address doesn't look right.",
   "auth/email-already-in-use": "An account already uses that email. Sign in instead, or reset the password.",
   "auth/weak-password": "Use a password of at least 6 characters.",
@@ -3377,10 +3377,12 @@ const AUTH_ERRORS = {
 };
 const authError = (e) => AUTH_ERRORS[e?.code] || e?.message || "Something went wrong. Try again.";
 
-// Sign-in and password reset take the email only. (Usernames used to work too, but that needed
-// a public username -> email table, which let anyone who guessed a username see the email.)
-const NOT_EMAIL = "Sign in with your email address. Usernames can't be used to sign in.";
-const looksLikeEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim());
+async function resolveEmail(login) {
+  const v = login.trim();
+  if (v.includes("@")) return v;
+  const snap = await fb.getDoc(fb.doc(`usernames/${v.toLowerCase()}`));
+  return snap.exists() ? snap.data().email : null;
+}
 
 async function sendReset(email) {
   const url = location.href.split("#")[0].split("?")[0];
@@ -3405,9 +3407,9 @@ function renderAuthView(view, msg) {
   if (view === "signin") {
     card.innerHTML = `
       <h2>Sign in</h2>
-      <p class="lead">Use the email address on your account.</p>
+      <p class="lead">Use your username or email.</p>
       <form id="authForm" class="stack" novalidate>
-        <div class="field"><label for="aLogin">Email</label><input id="aLogin" type="email" inputmode="email" autocomplete="username email" autocapitalize="none" spellcheck="false" required></div>
+        <div class="field"><label for="aLogin">Username or email</label><input id="aLogin" autocomplete="username" autocapitalize="none" spellcheck="false" required></div>
         <div class="field"><label for="aPw">Password</label><input id="aPw" type="password" autocomplete="current-password" required></div>
         <button class="primary" type="submit" id="aSubmit" style="margin-top:4px">Sign in</button>
       </form>
@@ -3416,11 +3418,12 @@ function renderAuthView(view, msg) {
     $("#authForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const login = $("#aLogin").value, pw = $("#aPw").value;
-      if (!login.trim() || !pw) return authView("signin", { text: "Enter your email and your password." });
-      if (!looksLikeEmail(login)) return authView("signin", { text: NOT_EMAIL });
+      if (!login.trim() || !pw) return authView("signin", { text: "Enter your username or email and your password." });
       $("#aSubmit").disabled = true;
       try {
-        await fb.signIn(fb.auth, login.trim(), pw);
+        const email = await resolveEmail(login);
+        if (!email) return authView("signin", { text: "That username or password is wrong." });
+        await fb.signIn(fb.auth, email, pw);
       } catch (err) { authView("signin", { text: authError(err) }); }
     });
   } else if (view === "signup") {
@@ -3428,8 +3431,8 @@ function renderAuthView(view, msg) {
       <h2>Create an account</h2>
       <p class="lead">Your log syncs to any phone you sign in on.</p>
       <form id="authForm" class="stack" novalidate>
-        <div class="field"><label for="sUser">Username</label><input id="sUser" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="e.g. Grace"><div class="hint">Shown in the app. 3–20 letters, numbers, dots, dashes or underscores.</div></div>
-        <div class="field"><label for="sEmail">Email</label><input id="sEmail" type="email" autocomplete="email" autocapitalize="none" spellcheck="false"><div class="hint">You sign in with this, and it's where password reset links go.</div></div>
+        <div class="field"><label for="sUser">Username</label><input id="sUser" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="e.g. Grace"><div class="hint">3–20 letters, numbers, dots, dashes or underscores.</div></div>
+        <div class="field"><label for="sEmail">Email</label><input id="sEmail" type="email" autocomplete="email" autocapitalize="none" spellcheck="false"><div class="hint">Used to reset your password if you forget it.</div></div>
         <div class="field"><label for="sPw">Password</label><input id="sPw" type="password" autocomplete="new-password"><div class="hint">At least 6 characters.</div></div>
         <div class="field"><label for="sKcal">Daily calorie goal (kcal)</label><input id="sKcal" type="number" inputmode="numeric" value="1800" min="800" max="6000"></div>
         <button class="primary" type="submit" id="aSubmit" style="margin-top:4px">Create account</button>
@@ -3441,7 +3444,7 @@ function renderAuthView(view, msg) {
       const username = $("#sUser").value.trim(), email = $("#sEmail").value.trim(), pw = $("#sPw").value;
       const kcal = Math.min(6000, Math.max(800, num($("#sKcal").value) || 1800));
       if (!/^[A-Za-z0-9_.-]{3,20}$/.test(username)) return authView("signup", { text: "Usernames are 3–20 letters, numbers, dots, dashes or underscores." });
-      if (!looksLikeEmail(email)) return authView("signup", { text: "Enter your email address. You'll use it to sign in." });
+      if (!email.includes("@")) return authView("signup", { text: "Enter your email address." });
       if (pw.length < 6) return authView("signup", { text: "Use a password of at least 6 characters." });
       $("#aSubmit").disabled = true;
       state.signingUp = true;
@@ -3450,7 +3453,7 @@ function renderAuthView(view, msg) {
         if (taken.exists()) { state.signingUp = false; return authView("signup", { text: "That username is taken. Pick another one." }); }
         const cred = await fb.signUp(fb.auth, email, pw);
         const u = cred.user.uid;
-        await fb.setDoc(fb.doc(`usernames/${username.toLowerCase()}`), { uid: u });
+        await fb.setDoc(fb.doc(`usernames/${username.toLowerCase()}`), { uid: u, email });
         await fb.setDoc(fb.doc(`users/${u}`), { username, email, goals: goalsFor(kcal), recents: [], customFoods: [], tourDone: false, createdAt: new Date().toISOString() });
       } catch (err) {
         authView("signup", { text: authError(err) });
@@ -3461,9 +3464,9 @@ function renderAuthView(view, msg) {
   } else if (view === "forgot") {
     card.innerHTML = `
       <h2>Reset your password</h2>
-      <p class="lead">Enter the email address on your account. We'll email you a link to choose a new password.</p>
+      <p class="lead">Enter your username or email. We'll email you a link to choose a new password.</p>
       <form id="authForm" class="stack" novalidate>
-        <div class="field"><label for="fLogin">Email</label><input id="fLogin" type="email" inputmode="email" autocomplete="username email" autocapitalize="none" spellcheck="false"></div>
+        <div class="field"><label for="fLogin">Username or email</label><input id="fLogin" autocomplete="username" autocapitalize="none" spellcheck="false"></div>
         <button class="primary" type="submit" id="aSubmit" style="margin-top:4px">Send reset link</button>
       </form>
       ${message}
@@ -3471,11 +3474,11 @@ function renderAuthView(view, msg) {
     $("#authForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const login = $("#fLogin").value;
-      if (!login.trim()) return authView("forgot", { text: "Enter your email address." });
-      if (!looksLikeEmail(login)) return authView("forgot", { text: "Enter the email address on your account. Usernames can't be used here." });
+      if (!login.trim()) return authView("forgot", { text: "Enter your username or email." });
       $("#aSubmit").disabled = true;
       try {
-        await sendReset(login.trim());
+        const email = await resolveEmail(login);
+        if (email) await sendReset(email);
         authView("signin", { ok: true, text: "If that account exists, a reset link is on its way to its email. Check your spam folder too." });
       } catch (err) { authView("forgot", { text: authError(err) }); }
     });
@@ -3637,19 +3640,14 @@ async function boot() {
 async function afterProfileLoad() {
   // One-time: build the monthly summaries for data logged before they existed.
   if (state.profile?.summaryV !== SUMMARY_V) rebuildSummaries().catch((e) => console.error(e));
-  // Email changed through a confirmation link: keep the profile in step.
+  // Email changed through a confirmation link: keep the profile and username lookup in step.
   const email = state.user?.email;
   const p = state.profile;
   if (email && p && p.email !== email) {
-    try { await updateProfile({ email }); } catch (e) { console.error(e); }
-  }
-  // One-time clean-up: older username records also held the email. Rewrite them with just the uid.
-  if (p?.username) {
     try {
-      const ref = fb.doc(`usernames/${p.username.toLowerCase()}`);
-      const snap = await fb.getDoc(ref);
-      if (snap.exists() && snap.data().uid === state.user.uid && "email" in snap.data()) await fb.setDoc(ref, { uid: state.user.uid });
-    } catch (e) { console.warn("username clean-up", e); }
+      await updateProfile({ email });
+      if (p.username) await fb.setDoc(fb.doc(`usernames/${p.username.toLowerCase()}`), { uid: state.user.uid, email }, { merge: true });
+    } catch (e) { console.error(e); }
   }
   // Keep this device's notification token fresh.
   if ((notifySettings().enabled || cycleNotifySettings().enabled) && typeof Notification !== "undefined" && Notification.permission === "granted") {
@@ -3670,12 +3668,12 @@ async function changeUsername(name) {
   if (!/^[A-Za-z0-9_.-]{3,20}$/.test(name)) throw new Error("Usernames are 3–20 letters, numbers, dots, dashes or underscores.");
   const old = state.profile?.username || "";
   if (name === old) return;
-  const uidNow = state.user.uid;
+  const uidNow = state.user.uid, email = state.user.email;
   const newKey = name.toLowerCase(), oldKey = old.toLowerCase();
   if (newKey !== oldKey) {
     const taken = await fb.getDoc(fb.doc(`usernames/${newKey}`));
     if (taken.exists()) throw new Error("That username is taken. Pick another one.");
-    await fb.setDoc(fb.doc(`usernames/${newKey}`), { uid: uidNow });
+    await fb.setDoc(fb.doc(`usernames/${newKey}`), { uid: uidNow, email });
     if (oldKey) await fb.deleteDoc(fb.doc(`usernames/${oldKey}`)).catch((e) => console.warn(e));
   }
   await updateProfile({ username: name });

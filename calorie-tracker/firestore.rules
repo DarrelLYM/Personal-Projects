@@ -11,21 +11,20 @@ service cloud.firestore {
       }
     }
 
-    // Usernames are unique: one record per name, holding only the owner's uid (never an email,
-    // because anyone can read these to check whether a name is taken).
-    // Only the owner can create, update or delete one; nobody can take over an existing one.
+    // Username -> email lookup, so people can sign in with a username.
+    // Anyone can look up a username; only its owner can create, update or delete it; nobody can take over an existing one.
     match /usernames/{name} {
       allow get: if true;
       allow list: if false;
       allow create: if request.auth != null
         && request.resource.data.uid == request.auth.uid
-        && request.resource.data.keys().hasOnly(['uid']);
+        && request.resource.data.keys().hasOnly(['uid', 'email']);
       allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
-      // The owner can rewrite their record (used once to remove the email older versions stored); it can't move to another account.
+      // The owner can update the stored email after changing it; nobody can move a username to another account.
       allow update: if request.auth != null
         && resource.data.uid == request.auth.uid
         && request.resource.data.uid == request.auth.uid
-        && request.resource.data.keys().hasOnly(['uid']);
+        && request.resource.data.keys().hasOnly(['uid', 'email']);
     }
   }
 }
