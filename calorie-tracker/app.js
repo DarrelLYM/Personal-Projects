@@ -1674,18 +1674,21 @@ function renderResults(q) {
 }
 
 // ---------- Open Food Facts (online fallback for packaged products) ----------
+// Open Food Facts is edited by anyone, so every field is checked for type: a malformed product
+// is skipped or tidied up instead of breaking the whole search.
+const offStr = (v) => (typeof v === "string" ? v.trim().slice(0, 200) : typeof v === "number" ? String(v) : "");
 function offToFood(p, code) {
-  const n = p.nutriments || {};
-  const hasServing = n["energy-kcal_serving"] != null && p.serving_size;
+  const n = p.nutriments && typeof p.nutriments === "object" ? p.nutriments : {};
+  const hasServing = n["energy-kcal_serving"] != null && !!offStr(p.serving_size);
   const pick = (k) => { const v = hasServing ? n[k + "_serving"] : n[k + "_100g"]; return v == null || v === "" ? null : num(v); };
   let kcal = pick("energy-kcal");
   if (!kcal) { const kj = pick("energy"); if (kj) kcal = kj / 4.184; }
   const sodium = pick("sodium");
   return compactFood({
-    id: "off" + (p.code || code || uid()), name: p.product_name || p.product_name_en || "Unnamed product", brand: p.brands ? p.brands.split(",")[0].trim() : "",
-    serving: hasServing ? p.serving_size : "100 g / ml", kcal, protein: pick("proteins"), carbs: pick("carbohydrates"),
+    id: "off" + (offStr(p.code).replace(/\D/g, "") || code || uid()), name: offStr(p.product_name) || offStr(p.product_name_en) || "Unnamed product", brand: offStr(p.brands).split(",")[0].trim(),
+    serving: hasServing ? offStr(p.serving_size) : "100 g / ml", kcal, protein: pick("proteins"), carbs: pick("carbohydrates"),
     fat: pick("fat"), sugar: pick("sugars"), sodium: sodium == null ? null : sodium * 1000, category: "Packaged", source: "Open Food Facts", tier: "t",
-    barcode: p.code || code,
+    barcode: offStr(p.code).replace(/\D/g, "") || code,
   });
 }
 
@@ -1694,7 +1697,7 @@ async function lookupBarcode(code) {
   const res = await fetch(`https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(code)}.json?fields=${OFF_FIELDS}`);
   if (!res.ok && res.status !== 404) throw new Error("lookup failed");
   const data = await res.json();
-  if (data.status !== 1 || !data.product) return null;
+  if (data?.status !== 1 || !data.product || typeof data.product !== "object") return null;
   const f = offToFood(data.product, code);
   return f.kcal > 0 ? f : null;
 }
@@ -1705,8 +1708,9 @@ async function searchOnline(query) {
   box.innerHTML = '<div class="spinner"></div>';
   const base = `https://world.openfoodfacts.org/cgi/search.pl?search_simple=1&action=process&json=1&page_size=25&fields=${OFF_FIELDS}&search_terms=${encodeURIComponent(query)}`;
   try {
-    let products = (await (await fetch(base + "&tagtype_0=countries&tag_contains_0=contains&tag_0=singapore")).json()).products || [];
-    if (products.length < 5) products = products.concat((await (await fetch(base)).json()).products || []);
+    const list = (d) => (Array.isArray(d?.products) ? d.products.filter((x) => x && typeof x === "object") : []);
+    let products = list(await (await fetch(base + "&tagtype_0=countries&tag_contains_0=contains&tag_0=singapore")).json());
+    if (products.length < 5) products = products.concat(list(await (await fetch(base)).json()));
     const seen = new Set();
     const foods = products.map((p) => offToFood(p)).filter((f) => f.kcal > 0 && !seen.has(f.id) && seen.add(f.id));
     if (!$("#online")) return;
@@ -3953,7 +3957,9 @@ async function restoreBackup(b) {
   for (const [month, v] of Object.entries(b.months)) {
     const days = {};
     for (const [date, day] of Object.entries(v.days)) {
-      days[date] = Object.fromEntries(MEALS.map((m) => [m.id, Array.isArray(day?.[m.id]) ? day[m.id] : []]));
+      // Only real food entries come back: anything else in a hand-edited or damaged file is dropped.
+      const entries = (a) => (Array.isArray(a) ? a.filter((e) => e && typeof e === "object" && !Array.isArray(e) && typeof e.name === "string").map((e) => ({ ...e, id: typeof e.id === "string" ? e.id : uid() })) : []);
+      days[date] = Object.fromEntries(MEALS.map((m) => [m.id, entries(day?.[m.id])]));
       for (const k of ["weight", "wAm", "wPm"]) if (typeof day?.[k] === "number" && day[k] > 0) days[date][k] = day[k];
       if (day?.cy && typeof day.cy === "object") days[date].cy = day.cy;
     }
@@ -3961,11 +3967,11 @@ async function restoreBackup(b) {
     await queueWrite(path, () => fb.setDoc(fb.doc(path), { month, days, updatedAt: new Date().toISOString() }, { merge: true }));
   }
   const patch = {};
-  if (b.profile?.goals) patch.goals = b.profile.goals;
+  if (b.profile?.goals && typeof b.profile.goals === "object") patch.goals = Object.fromEntries(Object.entries(b.profile.goals).filter(([k, v]) => ["kcal", "protein", "carbs", "fat", "sugar", "sodium"].includes(k) && Number.isFinite(v) && v >= 0));
   if (Array.isArray(b.profile?.customFoods)) {
     const mine = state.profile?.customFoods || [];
-    const names = new Set(b.profile.customFoods.map((f) => String(f.name).toLowerCase()));
-    patch.customFoods = [...b.profile.customFoods, ...mine.filter((f) => !names.has(String(f.name).toLowerCase()))].slice(0, 300);
+    const names = new Set(b.profile.customFoods.map((f) => String(f?.name).toLowerCase()));
+    patch.customFoods = [...b.profile.customFoods.filter((f) => f && typeof f === "object" && typeof f.name === "string"), ...mine.filter((f) => !names.has(String(f.name).toLowerCase()))].slice(0, 300);
   }
   if (Object.keys(patch).length) await updateProfile(patch);
   // Preferences and period data from the backup.
