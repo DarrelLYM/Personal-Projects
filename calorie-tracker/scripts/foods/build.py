@@ -70,11 +70,27 @@ counts = {}
 
 # ---------- HPB SG FoodID ----------
 hpb = load("hpb.json")
+# A few SG FoodID records contradict themselves; each fix below is explained in the food's source note.
+#  - "kj": the energy figure is in kilojoules (it equals ~4.18 x the energy of its own protein/carbs/fat), so convert.
+#  - "macros": the energy figure doesn't match its own nutrients at all; use the energy worked out from them.
+#  - "drop": the record's nutrients are unusable (e.g. 0.08 g carbs for a 130 g slice of melon).
+HPB_FIXES = {"F14070006": "kj", "F03050014": "kj", "F06100048": "macros", "F04010015": "drop"}
 for d in hpb["foods"]:
     n = d.get("calc") or {}
     kcal = num(n.get("energy"))
     if kcal is None or not d.get("name"):
         continue
+    fix = HPB_FIXES.get(d.get("crId"))
+    if fix == "drop":
+        continue
+    fix_note = ""
+    if fix == "kj":
+        fix_note = f"HPB lists energy as {'%g' % kcal}, which is kilojoules; shown in kcal"
+        kcal = kcal / 4.184
+    elif fix == "macros":
+        calc = 4 * num(n.get("protein") or 0) + 4 * num(n.get("carbohydrate") or 0) + 9 * num(n.get("fat") or 0)
+        fix_note = f"HPB's listed energy ({'%g' % kcal}) doesn't match its own protein, carbs and fat; using the {round(calc)} kcal worked out from them"
+        kcal = calc
     l1 = d.get("l1Category") or ""
     cat = CATEGORY.get(l1, "Others")
     l2 = d.get("l2Category") or ""
@@ -95,7 +111,7 @@ for d in hpb["foods"]:
     else:
         kind = ""
     how = {"Lab Analysis": "Lab analysis", "NIP": "Nutrition label", "Borrowed": "From another food database", "Derived": "Calculated from recipe"}.get(d.get("sourceOfData"), d.get("sourceOfData") or "")
-    note = ", ".join(x for x in [how, str(d.get("yearOfData") or "")] if x)
+    note = ", ".join(x for x in [how, str(d.get("yearOfData") or ""), fix_note] if x)
     rec = {"i": "hpb-" + d["crId"], "n": name, "c": cat, "g": l2, "d": d.get("description") or "", "s": serving, "w": r1(num(grams)),
            "k": r0(kcal), "p": r1(num(n.get("protein"))), "cb": r1(num(n.get("carbohydrate"))), "f": r1(num(n.get("fat"))),
            "su": r1(num(n.get("sugar"))), "na": r0(num(n.get("sodium"))), "t": "o", "src": "hpb", "sn": note, "kd": kind}
@@ -333,6 +349,16 @@ for x in est:
                   "cb": r1(x.get("carbs")), "f": r1(x.get("fat")), "su": r1(x.get("sugar")), "na": r0(x.get("sodium")),
                   "t": "e", "src": "est", "sn": x.get("note", ""), "kd": kind})
 counts["est"] = len(est)
+
+# Exact duplicates (same brand, name and serving) can come from sources listing e.g. dine-in and takeaway
+# separately with identical values; keep the first.
+seen = set(); unique = []
+for it in items:
+    key = (it.get("b", ""), it["n"].lower(), it.get("s", ""))
+    if key in seen:
+        continue
+    seen.add(key); unique.append(it)
+items[:] = unique
 
 # Drop empty fields to keep the file small.
 for it in items:

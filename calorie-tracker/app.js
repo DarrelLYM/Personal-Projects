@@ -126,7 +126,7 @@ async function loadFirebase() {
     sendReset: auth.sendPasswordResetEmail,
     signOut: auth.signOut,
     doc: (path) => fs.doc(db, path),
-    getDoc: fs.getDoc, setDoc: fs.setDoc, deleteDoc: fs.deleteDoc, onSnapshot: fs.onSnapshot,
+    getDoc: fs.getDoc, setDoc: fs.setDoc, deleteDoc: fs.deleteDoc, onSnapshot: fs.onSnapshot, deleteField: fs.deleteField,
     // Monthly summary docs (months/_s-YYYY-MM) carry "summaryOf" instead of "month", so month queries skip them.
     listSummaries: () => fs.getDocs(fs.query(fs.collection(db, `${userPath()}/months`), fs.where("summaryOf", ">=", "0000-00"))),
     monthsBetween: (from, to) => fs.getDocs(fs.query(fs.collection(db, `${userPath()}/months`), fs.where("month", ">=", from), fs.where("month", "<=", to))),
@@ -743,6 +743,23 @@ function renderCycleDay() {
 const lengthReasons = (short) => `<details class="cy-reasons"><summary>Why a period can be ${short ? "shorter" : "longer"}</summary><ul>${(short
   ? ["Stress, illness or poor sleep", "Big changes in weight, eating or exercise", "Hormonal birth control (often makes periods lighter and shorter)", "Natural variation from cycle to cycle"]
   : ["Stress or illness", "Starting or stopping hormonal birth control, or a copper IUD", "Hormone changes such as PCOS or thyroid problems", "Fibroids or polyps (more common later in life)", "Natural variation from cycle to cycle"]).map((r) => `<li>${esc(r)}</li>`).join("")}</ul><p>See a doctor if bleeding lasts more than 7 days, soaks a pad or tampon every hour or two, or is much heavier than usual.</p></details>`;
+
+// Wipes all period tracker data: profile.cycle, period reminders, and every day's flow/symptom/mood log.
+// Food, weight, colours and the tracker's on/off setting are kept.
+async function resetCycleData() {
+  await updateProfile({ cycle: {}, cycleNotify: { enabled: false } }, { replace: true });
+  const months = await allMonths();
+  for (const [month, doc] of months) {
+    const dates = Object.entries(doc.days || {}).filter(([, d]) => d && d.cy !== undefined).map(([k]) => k);
+    if (!dates.length) continue;
+    const path = monthPath(month);
+    const patch = { days: Object.fromEntries(dates.map((k) => [k, { cy: fb.deleteField() }])) };
+    await queueWrite(path, () => fb.setDoc(fb.doc(path), patch, { merge: true }));
+    const cached = state.months[month];
+    if (cached?.days) for (const k of dates) if (cached.days[k]) { const { cy, ...rest } = cached.days[k]; cached.days[k] = rest; }
+  }
+  cyc.logs = {}; cyc.loaded = new Set();
+}
 
 async function saveCycle(patch) {
   const cfg = cycleCfg();
@@ -2721,6 +2738,9 @@ const VIEWS = {
           <div class="cy-colors-head"><b>Phase colours</b><button class="link-btn" id="cyColorReset">Reset</button></div>
           ${(() => { const cur = cycleColors(); return CY_PHASE_KEYS.map((ph) => `<div class="cy-color-row"><span class="${PHASES[ph].cls}"><i></i>${esc(PHASES[ph].name.replace(" (predicted)", "").replace(" (late luteal)", ""))}</span>
             <div class="cy-swatches">${CY_COLORS.map(([c, label, hex]) => `<button data-phcolor="${ph}:${c}" class="${cur[ph] === c ? "on" : ""}" style="--sw:${hex}" aria-label="${esc(label)} for ${esc(PHASES[ph].name)}" title="${esc(label)}"></button>`).join("")}</div></div>`).join(""); })()}
+          <div class="cy-colors-head"><b>Your period data</b></div>
+          <button class="secondary danger" style="margin-top:0" id="cyResetAll">Reset period tracker</button>
+          <p class="note">Deletes all logged periods, lengths, daily flow/symptom/mood logs and reminder settings. Food, weight and everything else stay.</p>
         </div>
       </div>
       <div class="section-label">Colour theme</div>
@@ -2781,6 +2801,13 @@ const VIEWS = {
       setColors({ ...cycleColors(), [ph]: c });
     });
     $("#cyColorReset", body).addEventListener("click", () => { setColors({ ...CY_DEFAULTS }); toast("Colours reset"); });
+    $("#cyResetAll", body).addEventListener("click", async (e) => {
+      const ok = await confirmDialog("Reset the period tracker?", "This deletes all your logged periods (starts and ends), cycle and period lengths, daily flow, symptom and mood logs, and period reminder settings. Your food, weight and other data stay. This can't be undone.", "Reset");
+      if (!ok) return;
+      const btn = e.target; btn.disabled = true; btn.textContent = "Resetting…";
+      try { await resetCycleData(); toast("Period tracker reset"); show("profile", null, false); }
+      catch (err) { console.error(err); toast("Couldn't finish resetting. Check your connection and try again."); btn.disabled = false; btn.textContent = "Reset period tracker"; }
+    });
     // Period reminders
     const saveCn = (patch) => {
       const next = { ...cycleNotifySettings(), ...patch, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Singapore" };
@@ -3537,7 +3564,8 @@ async function allMonths() {
 
 async function exportCsv() {
   const months = await allMonths();
-  const cell = (v) => { const s = String(v ?? ""); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  // Text starting with = + - @ (or a tab/CR) could run as a formula in Excel/Sheets, so it gets a leading apostrophe.
+  const cell = (v) => { let s = String(v ?? ""); if (typeof v === "string" && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const rows = [["Date", "Meal", "Food", "Serving", "Servings", "Calories (kcal)", "Protein (g)", "Carbs (g)", "Fat (g)", "Sugar (g)", "Sodium (mg)", "Price paid ($)", "Type of food", "Source"]];
   for (const [, m] of months) {
     for (const date of Object.keys(m.days || {}).sort()) {
@@ -3559,7 +3587,8 @@ async function downloadBackup() {
   const p = state.profile || {};
   const backup = {
     app: "graces-calorie-tracker", version: 1, exportedAt: new Date().toISOString(),
-    profile: { username: p.username || "", goals: p.goals || null, customFoods: p.customFoods || [], recents: p.recents || [] },
+    profile: { username: p.username || "", goals: p.goals || null, customFoods: p.customFoods || [], recents: p.recents || [],
+      cycle: p.cycle || null, cycleColors: p.cycleColors || null, cycleHidden: !!p.cycleHidden, weightMode: p.weightMode || null, scheme: p.scheme || null },
     months: Object.fromEntries(months.map(([id, m]) => [id, { days: m.days || {} }])),
   };
   saveFile(`calorie-tracker-backup-${(p.username || "me").toLowerCase()}-${todayKey()}.json`, JSON.stringify(backup), "application/json");
@@ -3596,6 +3625,24 @@ async function restoreBackup(b) {
     patch.customFoods = [...b.profile.customFoods, ...mine.filter((f) => !names.has(String(f.name).toLowerCase()))].slice(0, 300);
   }
   if (Object.keys(patch).length) await updateProfile(patch);
+  // Preferences and period data from the backup.
+  const bp = b.profile || {};
+  const prefs = {};
+  if (bp.weightMode && ["avg", "low", "high"].includes(bp.weightMode)) prefs.weightMode = bp.weightMode;
+  if (bp.scheme && SCHEMES.some((x) => x.id === bp.scheme)) { prefs.scheme = bp.scheme; applyScheme(bp.scheme); }
+  if (bp.cycleColors && typeof bp.cycleColors === "object") prefs.cycleColors = bp.cycleColors;
+  if (typeof bp.cycleHidden === "boolean") prefs.cycleHidden = bp.cycleHidden;
+  if (Object.keys(prefs).length) await updateProfile(prefs);
+  if (bp.cycle && typeof bp.cycle === "object") {
+    // Add the backup's periods to any already logged here (the clean-up rules drop overlaps).
+    const cur = state.profile?.cycle || {};
+    const strs = (a) => (Array.isArray(a) ? a.filter(isYmdStr) : []);
+    const ends = {};
+    for (const src of [cur.ends, bp.cycle.ends]) for (const [k, v] of Object.entries(src && typeof src === "object" ? src : {})) if (isYmdStr(k) && isYmdStr(v)) ends[k] = v;
+    const merged = { ...bp.cycle, ...cur, starts: [...new Set([...strs(cur.starts), ...strs(bp.cycle.starts)])].sort(), ends };
+    await updateProfile({ cycle: merged }, { replace: true });
+    await saveCycle({});
+  }
   state.months = {};
   for (const unsub of state.monthSubs.values()) unsub();
   state.monthSubs.clear();

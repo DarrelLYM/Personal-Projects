@@ -548,6 +548,12 @@
   .toast.show { opacity: 1; transform: translate(-50%, 0); }
   .toast.has-action { pointer-events: auto; display: flex; align-items: center; gap: 14px; padding: 8px 8px 8px 16px; }
   .toast button { color: var(--bg); font-weight: 700; padding: 6px 12px; border-radius: 99px; background: rgba(255,255,255,.16); }
+  @media (max-width: 360px) {
+    .topbar { grid-template-columns: 76px 1fr 44px; gap: 4px; }
+    .top-left .icon-btn { width: 38px; height: 38px; }
+    .brand .app { font-size: 10px; letter-spacing: .8px; white-space: nowrap; }
+    .brand h1 { font-size: 19px; }
+  }
   @media (max-width: 380px) {
     .bar .lbl { font-size: 10px; }
   }
