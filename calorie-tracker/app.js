@@ -585,6 +585,13 @@ function saveCycleLog(k, log) {
   return queueWrite(path, () => fb.setDoc(fb.doc(path), { month, days: { [k]: { cy: clean } }, updatedAt: new Date().toISOString() }, { merge: true }));
 }
 
+// Period reminders (Profile -> Period tracker), sent by the hourly job in scripts/notify (decideCycle).
+function cycleNotifySettings() {
+  const c = state.profile?.cycleNotify || {};
+  const days = (a, ok, def) => (Array.isArray(a) ? a.map(Number).filter((v) => ok.includes(v)) : def);
+  return { enabled: !!c.enabled, start: days(c.start, [3, 2, 1, 0], [3, 2, 1, 0]), end: days(c.end, [1, 0], [1, 0]), hour: Number.isFinite(Number(c.hour)) && c.hour !== null ? Number(c.hour) : 9 };
+}
+
 // Phase colours (Profile -> Period tracker). Stored as names in profile.cycleColors.
 const CY_COLORS = [["red", "Red", "#e5484d"], ["orange", "Orange", "#f97316"], ["yellow", "Yellow", "#eab308"], ["green", "Green", "#22c55e"], ["teal", "Teal", "#0d9488"],
   ["blue", "Blue", "#3b82f6"], ["indigo", "Indigo", "#6366f1"], ["violet", "Violet", "#8b5cf6"], ["pink", "Pink", "#ec4899"], ["grey", "Grey", "#8b8fa8"]];
@@ -2657,6 +2664,15 @@ const VIEWS = {
       <div class="cy-settings">
         <label class="cy-switch"><span><b>Period tracker</b><small>Shows the 🩸 calendar button at the top</small></span><input type="checkbox" id="cycleOn" role="switch"${p.cycleHidden ? "" : " checked"}><i></i></label>
         <div id="cyColorBox"${p.cycleHidden ? " hidden" : ""}>
+          ${(() => { const cn = cycleNotifySettings(); const chip = (attr, v, label, on) => `<button class="cy-chip${on ? " on" : ""}" data-${attr}="${v}" aria-pressed="${on}">${label}</button>`; return `
+          <div class="cy-colors-head"><b>Period reminders</b></div>
+          <label class="cy-switch"><span><b>Remind me</b><small>Notifications before your period and as it's ending</small></span><input type="checkbox" id="cnOn" role="switch"${cn.enabled ? " checked" : ""}><i></i></label>
+          <div id="cnOpts"${cn.enabled ? "" : " hidden"}>
+            <div class="cy-log-row"><b>Before it starts</b><div>${[[3, "3 days before"], [2, "2 days before"], [1, "1 day before"], [0, "On the day"]].map(([v, l]) => chip("cnstart", v, l, cn.start.includes(v))).join("")}</div></div>
+            <div class="cy-log-row"><b>As it ends</b><div>${[[1, "The day before"], [0, "On the day"]].map(([v, l]) => chip("cnend", v, l, cn.end.includes(v))).join("")}</div></div>
+            <div class="field" style="margin-top:10px"><label for="cnHour">Time</label><select id="cnHour" class="sel">${Array.from({ length: 18 }, (_, i) => i + 6).map((h) => `<option value="${h}"${h === cn.hour ? " selected" : ""}>${hourLabel(h)}</option>`).join("")}</select></div>
+            <p class="note" id="cnMsg">Based on your logged cycles, so they get more accurate as you log. "As it ends" only comes during a period you haven't logged an end for.</p>
+          </div>`; })()}
           <div class="cy-colors-head"><b>Phase colours</b><button class="link-btn" id="cyColorReset">Reset</button></div>
           ${(() => { const cur = cycleColors(); return CY_PHASE_KEYS.map((ph) => `<div class="cy-color-row"><span class="${PHASES[ph].cls}"><i></i>${esc(PHASES[ph].name.replace(" (predicted)", "").replace(" (late luteal)", ""))}</span>
             <div class="cy-swatches">${CY_COLORS.map(([c, label, hex]) => `<button data-phcolor="${ph}:${c}" class="${cur[ph] === c ? "on" : ""}" style="--sw:${hex}" aria-label="${esc(label)} for ${esc(PHASES[ph].name)}" title="${esc(label)}"></button>`).join("")}</div></div>`).join(""); })()}
@@ -2720,6 +2736,45 @@ const VIEWS = {
       setColors({ ...cycleColors(), [ph]: c });
     });
     $("#cyColorReset", body).addEventListener("click", () => { setColors({ ...CY_DEFAULTS }); toast("Colours reset"); });
+    // Period reminders
+    const saveCn = (patch) => {
+      const next = { ...cycleNotifySettings(), ...patch, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Singapore" };
+      delete next.state;
+      updateProfile({ cycleNotify: next }).catch(() => {});
+      if (state.profile) state.profile.cycleNotify = { ...(state.profile.cycleNotify || {}), ...next };
+    };
+    $("#cnOn", body).addEventListener("change", async (e) => {
+      const box = e.currentTarget;
+      if (box.checked) {
+        box.disabled = true;
+        try {
+          await registerThisDevice();
+          saveCn({ enabled: true });
+          $("#cnOpts", body).hidden = false;
+          toast("Period reminders on");
+        } catch (err) {
+          box.checked = false;
+          $("#cnMsg", body).textContent = err.message;
+          $("#cnOpts", body).hidden = false;
+          toast("Couldn't turn on reminders");
+        } finally { box.disabled = false; }
+      } else {
+        saveCn({ enabled: false });
+        $("#cnOpts", body).hidden = true;
+        toast("Period reminders off");
+      }
+    });
+    $("#cnOpts", body).addEventListener("click", (e) => {
+      const b = e.target.closest("[data-cnstart], [data-cnend]");
+      if (!b) return;
+      const group = b.dataset.cnstart !== undefined ? "start" : "end";
+      const v = Number(b.dataset.cnstart ?? b.dataset.cnend);
+      const cur = cycleNotifySettings()[group];
+      const next = cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v].sort((a, z) => z - a);
+      saveCn({ [group]: next });
+      b.classList.toggle("on", next.includes(v)); b.setAttribute("aria-pressed", next.includes(v));
+    });
+    $("#cnHour", body).addEventListener("change", (e) => { saveCn({ hour: Number(e.currentTarget.value) }); toast(`Reminders at ${hourLabel(Number(e.currentTarget.value))}`); });
     $("#schemes", body).addEventListener("click", (e) => {
       const b = e.target.closest("[data-scheme]");
       if (!b) return;
@@ -3227,7 +3282,7 @@ async function afterProfileLoad() {
     } catch (e) { console.error(e); }
   }
   // Keep this device's notification token fresh.
-  if (notifySettings().enabled && typeof Notification !== "undefined" && Notification.permission === "granted") {
+  if ((notifySettings().enabled || cycleNotifySettings().enabled) && typeof Notification !== "undefined" && Notification.permission === "granted") {
     registerThisDevice({ quiet: true }).catch((e) => console.warn("push refresh", e));
   }
 }

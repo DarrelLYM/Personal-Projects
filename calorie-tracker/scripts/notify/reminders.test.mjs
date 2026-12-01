@@ -51,3 +51,48 @@ test("new day resets what was sent", () => {
 test("nothing chosen means nothing sent", () => {
   assert.equal(decide({ every: 0, meals: {}, eod: null }, {}, { date: "d", hour: 21 }, at("2026-11-25T13:05:00Z"), 1800).message, null);
 });
+
+import { decideCycle, cycleNumbers } from "./reminders.mjs";
+const cyc = { starts: ["2026-10-05", "2026-11-02"], ends: { "2026-10-05": "2026-10-09", "2026-11-02": "2026-11-06" } }; // 28-day cycle, 5-day periods
+const cn = { enabled: true, start: [3, 2, 1, 0], end: [1, 0], hour: 9 };
+
+test("cycle numbers match the app's averages", () => {
+  const n = cycleNumbers(cyc);
+  assert.equal(n.cycleLen, 28); assert.equal(n.periodLen, 5);
+  assert.equal(cycleNumbers({ starts: ["2026-11-02"] }).cycleLen, 28);
+  assert.equal(cycleNumbers({ starts: ["2026-11-02"], cycle: 31, period: 6 }).cycleLen, 31);
+});
+
+test("start reminders 3, 2, 1 days before and on the day, once each", () => {
+  // next period expected 2026-11-30
+  assert.match(decideCycle(cn, cyc, { date: "2026-11-27", hour: 9 }).message.title, /in 3 days/);
+  assert.match(decideCycle(cn, cyc, { date: "2026-11-28", hour: 10 }).message.title, /in 2 days/);
+  assert.match(decideCycle(cn, cyc, { date: "2026-11-29", hour: 9 }).message.title, /tomorrow/);
+  const r = decideCycle(cn, cyc, { date: "2026-11-30", hour: 9 });
+  assert.match(r.message.title, /expected today/);
+  assert.equal(decideCycle({ ...cn, state: r.state }, cyc, { date: "2026-11-30", hour: 11 }).message, null);
+  assert.equal(decideCycle(cn, cyc, { date: "2026-11-26", hour: 9 }).message, null); // 4 days before: not chosen
+});
+
+test("only the chosen days, and not before the chosen hour", () => {
+  const only1 = { ...cn, start: [1] };
+  assert.equal(decideCycle(only1, cyc, { date: "2026-11-27", hour: 9 }).message, null);
+  assert.ok(decideCycle(only1, cyc, { date: "2026-11-29", hour: 9 }).message);
+  assert.equal(decideCycle(cn, cyc, { date: "2026-11-29", hour: 8 }).message, null);
+  assert.equal(decideCycle({ ...cn, enabled: false }, cyc, { date: "2026-11-29", hour: 9 }).message, null);
+});
+
+test("end reminders the day before and the day itself, only while no end is logged", () => {
+  const ongoing = { starts: [...cyc.starts, "2026-11-30"], ends: cyc.ends }; // started 30 Nov, usual 5 days -> ends 4 Dec
+  assert.match(decideCycle(cn, ongoing, { date: "2026-12-03", hour: 9 }).message.title, /end tomorrow/);
+  assert.match(decideCycle(cn, ongoing, { date: "2026-12-04", hour: 9 }).message.title, /end today/);
+  assert.equal(decideCycle(cn, ongoing, { date: "2026-12-02", hour: 9 }).message, null);
+  const ended = { ...ongoing, ends: { ...ongoing.ends, "2026-11-30": "2026-12-02" } };
+  assert.equal(decideCycle(cn, ended, { date: "2026-12-03", hour: 9 }).message, null);
+  assert.equal(decideCycle({ ...cn, end: [] }, ongoing, { date: "2026-12-04", hour: 9 }).message, null);
+});
+
+test("no 'expected' reminders once the period is late or with no history", () => {
+  assert.equal(decideCycle(cn, cyc, { date: "2026-12-02", hour: 9 }).message, null);
+  assert.equal(decideCycle(cn, { starts: [] }, { date: "2026-12-02", hour: 9 }).message, null);
+});
