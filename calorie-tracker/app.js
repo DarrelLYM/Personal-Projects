@@ -666,12 +666,19 @@ function renderCycleDay() {
   const isEnd = owner && cfg.ends[owner] === k;
   const canEnd = owner && !isStart && k <= todayKey() && dayDiff(owner, k) <= 13 && !isEnd;
   const title = esc(prettyDate(k, { weekday: "long", day: "numeric", month: "long" }));
+  // The selected day's own buttons sit in a bar right under the calendar, worded for that exact day.
   const btns = [];
-  if (isStart) btns.push(`<button class="secondary danger" data-cyact="remove">Remove this period start</button>`);
-  else if (k <= todayKey()) btns.push(`<button class="secondary" data-cyact="start">Mark as period start</button>`);
-  if (isEnd) btns.push(`<button class="secondary danger" data-cyact="unend">Remove end date</button>`);
-  else if (canEnd) btns.push(`<button class="secondary" data-cyact="end">Mark as last day of period</button>`);
-  const actions = `<div class="row2">${btns.join("")}</div>`;
+  // A day inside an already-logged period can't be a new start, so it only offers the end options.
+  const ownerEnd = owner ? (cfg.ends[owner] || shiftDay(owner, cfg.periodLen - 1)) : null;
+  const inPeriod = owner && !isStart && k <= ownerEnd;
+  if (isStart) btns.push(`<button class="secondary danger" data-cyact="remove">Remove period start</button>`);
+  else if (k <= todayKey() && !inPeriod) btns.push(`<button class="secondary" data-cyact="start">🩸 Period started this day</button>`);
+  if (isEnd) btns.push(`<button class="secondary danger" data-cyact="unend">Remove period end</button>`);
+  else if (canEnd) btns.push(`<button class="secondary" data-cyact="end">Period ended this day</button>`);
+  const bar = $("#cySelBar");
+  if (bar) bar.innerHTML = `<div class="cy-selbar"><div class="cy-sel-title">Selected: <b>${esc(prettyDate(k, { weekday: "short", day: "numeric", month: "short", year: k.slice(0, 4) === todayKey().slice(0, 4) ? undefined : "numeric" }))}</b>${k === todayKey() ? " (today)" : ""}</div>
+    ${btns.length ? `<div class="cy-sel-btns">${btns.join("")}</div>` : `<p class="cy-sel-note">This day is in the future, so there's nothing to log yet.</p>`}</div>`;
+  const actions = "";
   const log = cyLog(k) || {};
   const chip = (group, id, label, on) => `<button class="cy-chip${on ? " on" : ""}" data-cylog="${group}:${id}" aria-pressed="${on}">${esc(label)}</button>`;
   const editor = k > todayKey() ? "" : `<div class="cy-log">
@@ -2509,8 +2516,6 @@ const VIEWS = {
     body.innerHTML = `
       <div id="cyHead"></div>
       <div id="cyQuick"></div>
-      <div class="cy-other"><label for="cyDate">Log another day: pick the date, then Start or End</label>
-        <div class="cal-type"><input type="date" id="cyDate" max="${todayKey()}"><button class="cal-go" data-cyact="date">Start</button><button class="cal-go alt" data-cyact="date-end">End</button></div></div>
       <div class="cal-head">
         <button class="round" data-cyact="prev" aria-label="Previous month">‹</button>
         <b id="cyLabel"></b>
@@ -2519,7 +2524,8 @@ const VIEWS = {
       <div class="cal-dow">${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => `<span>${d}</span>`).join("")}</div>
       <div class="cal-grid" id="cyGrid"></div>
       <div class="cy-legend">${["period", "follicular", "fertile", "ovulation", "luteal", "pms", "late"].map((p) => `<span class="${PHASES[p].cls}"><i></i>${esc(PHASES[p].name.replace(" (predicted)", "").replace(" (late luteal)", ""))}</span>`).join("")}<span class="pred-key"><i></i>Lighter = predicted</span></div>
-      <p class="chart-hint">Small number = day of your cycle. Tap a day to see what to expect.</p>
+      <p class="chart-hint">Small number = day of your cycle. Tap a day to select it: log its start or end just below, and see what to expect.</p>
+      <div id="cySelBar"></div>
       <div id="cyDay"></div>
       <div class="section-label">Your cycle</div>
       <div id="cySettings"></div>
@@ -2537,24 +2543,13 @@ const VIEWS = {
         return;
       }
       const day = e.target.closest("[data-cy]");
-      if (day) { cyc.sel = day.dataset.cy; renderCycleMonth(); $("#cyDay")?.scrollIntoView({ behavior: "smooth", block: "nearest" }); return; }
+      if (day) { cyc.sel = day.dataset.cy; renderCycleMonth(); $("#cySelBar")?.scrollIntoView({ behavior: "smooth", block: "nearest" }); return; }
       const b = e.target.closest("[data-cyact]");
       if (!b) return;
       const act = b.dataset.cyact;
       if (act === "prev") { cyc.m--; if (cyc.m < 0) { cyc.m = 11; cyc.y--; } renderCycleMonth(); }
       else if (act === "next") { cyc.m++; if (cyc.m > 11) { cyc.m = 0; cyc.y++; } renderCycleMonth(); }
       else if (act === "today") addPeriodStart(todayKey());
-      else if (act === "date") {
-        const v = $("#cyDate", body).value;
-        if (!isYmdStr(v)) return toast("Pick the date it started");
-        if (v > todayKey()) return toast("That date is in the future");
-        addPeriodStart(v);
-      }
-      else if (act === "date-end") {
-        const v = $("#cyDate", body).value;
-        if (!isYmdStr(v)) return toast("Pick the last day of bleeding");
-        setPeriodEnd(v);
-      }
       else if (act === "end-today") setPeriodEnd(todayKey());
       else if (act === "end") setPeriodEnd(cyc.sel);
       else if (act === "unend") removePeriodEnd(cyc.sel);
