@@ -2740,7 +2740,7 @@ const VIEWS = {
             <div class="cy-swatches">${CY_COLORS.map(([c, label, hex]) => `<button data-phcolor="${ph}:${c}" class="${cur[ph] === c ? "on" : ""}" style="--sw:${hex}" aria-label="${esc(label)} for ${esc(PHASES[ph].name)}" title="${esc(label)}"></button>`).join("")}</div></div>`).join(""); })()}
           <div class="cy-colors-head"><b>Your period data</b></div>
           <button class="secondary danger" style="margin-top:0" id="cyResetAll">Reset period tracker</button>
-          <p class="note">Deletes all logged periods, lengths, daily flow/symptom/mood logs and reminder settings. Food, weight and everything else stay.</p>
+          <p class="note">Deletes all logged periods, lengths, daily flow/symptom/mood logs and reminder settings. Food, weight and everything else stay. Confirmed through a link sent to your email.</p>
         </div>
       </div>
       <div class="section-label">Colour theme</div>
@@ -2801,13 +2801,7 @@ const VIEWS = {
       setColors({ ...cycleColors(), [ph]: c });
     });
     $("#cyColorReset", body).addEventListener("click", () => { setColors({ ...CY_DEFAULTS }); toast("Colours reset"); });
-    $("#cyResetAll", body).addEventListener("click", async (e) => {
-      const ok = await confirmDialog("Reset the period tracker?", "This deletes all your logged periods (starts and ends), cycle and period lengths, daily flow, symptom and mood logs, and period reminder settings. Your food, weight and other data stay. This can't be undone.", "Reset");
-      if (!ok) return;
-      const btn = e.target; btn.disabled = true; btn.textContent = "Resetting…";
-      try { await resetCycleData(); toast("Period tracker reset"); show("profile", null, false); }
-      catch (err) { console.error(err); toast("Couldn't finish resetting. Check your connection and try again."); btn.disabled = false; btn.textContent = "Reset period tracker"; }
-    });
+    $("#cyResetAll", body).addEventListener("click", () => show("resetCycle"));
     // Period reminders
     const saveCn = (patch) => {
       const next = { ...cycleNotifySettings(), ...patch, tz: Intl.DateTimeFormat().resolvedOptions().timeZone || "Asia/Singapore" };
@@ -2915,6 +2909,36 @@ const VIEWS = {
       } catch (err) {
         msg.className = "form-msg err";
         msg.textContent = err.message || authError(err);
+        e.target.disabled = false;
+      }
+      msg.hidden = false;
+    });
+  },
+
+  resetCycle(body) {
+    $("#sheetTitle").textContent = "Reset period tracker";
+    renderMealTabs(false);
+    const email = state.user?.email || "";
+    const starts = cycleCfg().starts.length;
+    body.innerHTML = `
+      <p class="note" style="margin-top:0;font-size:14px;color:var(--ink-2)">Resetting deletes ${starts ? `all ${starts} logged period${starts === 1 ? "" : "s"}` : "all logged periods"} (starts and ends), cycle and period lengths, daily flow, symptom and mood logs, and period reminder settings. Your food, weight and other data stay. It can't be undone.</p>
+      <p class="note" style="font-size:14px;color:var(--ink-2)">To make sure it's really you, we'll email a confirmation link to <b>${esc(email)}</b>. Open it to finish resetting. If you don't open it, nothing happens.</p>
+      <button class="secondary" id="rsBackup">Download a backup first</button>
+      <button class="primary" id="rsSend" style="background:var(--over)">Email me the reset link</button>
+      <p class="form-msg" id="rsMsg" hidden></p>`;
+    $("#rsBackup", body).addEventListener("click", (e) => withBusy(e.target, downloadBackup));
+    $("#rsSend", body).addEventListener("click", async (e) => {
+      const msg = $("#rsMsg", body);
+      e.target.disabled = true;
+      try {
+        await requestCycleResetLink(email);
+        msg.className = "form-msg ok";
+        msg.textContent = `Link sent to ${email}. Open it on any device to confirm. Check your spam folder if you don't see it.`;
+      } catch (err) {
+        msg.className = "form-msg err";
+        msg.textContent = err?.code === "auth/operation-not-allowed"
+          ? "Email links aren't turned on in Firebase yet (Authentication > Sign-in method > Email/Password > Email link). See the README."
+          : authError(err);
         e.target.disabled = false;
       }
       msg.hidden = false;
@@ -3346,7 +3370,10 @@ async function boot() {
     $("#authCard").innerHTML = '<div class="setup"><h2>Can\'t connect</h2><p>The app couldn\'t load. Check your internet connection and reload.</p></div>';
     return;
   }
-  if (fb.isSignInLink(fb.auth, location.href)) state.deleteFlow = true;
+  if (fb.isSignInLink(fb.auth, location.href)) {
+    state.deleteFlow = true; // an emailed confirmation link: account deletion or period tracker reset
+    state.linkIntent = new URL(location.href).searchParams.get("confirm") === "reset-cycle" ? "reset-cycle" : "delete";
+  }
   fb.onAuthStateChanged(fb.auth, (user) => {
     stopSubscriptions();
     state.user = user;
@@ -3354,7 +3381,7 @@ async function boot() {
       closeSheet();
       $("#appScreen").hidden = true;
       $("#authScreen").hidden = false;
-      if (!state.deleteStarted) { state.deleteStarted = true; deleteFlowStart(); }
+      if (!state.deleteStarted) { state.deleteStarted = true; if (state.linkIntent === "reset-cycle") cycleResetFlowStart(); else deleteFlowStart(); }
       return;
     }
     if (!user) {
@@ -3436,6 +3463,75 @@ async function requestEmailChange(newEmail, password) {
 async function requestDeletionLink(email) {
   try { localStorage.setItem("gct.deleteEmail", email); } catch { /* optional */ }
   await fb.sendSignInLink(fb.auth, email, { url: appUrl() + "?confirm=delete", handleCodeInApp: true });
+}
+
+// ---------- Period tracker reset, confirmed by an emailed link (like account deletion) ----------
+async function requestCycleResetLink(email) {
+  try { localStorage.setItem("gct.resetEmail", email); } catch { /* optional */ }
+  await fb.sendSignInLink(fb.auth, email, { url: appUrl() + "?confirm=reset-cycle", handleCodeInApp: true });
+}
+
+function cycleResetFlowStart() {
+  let saved = "";
+  try { saved = localStorage.getItem("gct.resetEmail") || ""; } catch { /* optional */ }
+  deleteCard(`
+    <h2>Confirm period tracker reset</h2>
+    <p class="lead">Enter the email of the account whose period tracker you want to reset.</p>
+    <form id="rfForm" class="stack" novalidate>
+      <div class="field"><label for="rfEmail">Email</label><input id="rfEmail" type="email" autocomplete="email" autocapitalize="none" spellcheck="false" value="${esc(saved)}"></div>
+      <button class="primary" type="submit" id="rfGo" style="margin-top:4px">Continue</button>
+    </form>
+    <p class="form-msg err" id="rfMsg" hidden></p>
+    <div class="auth-links"><button id="rfCancel">Keep my period data</button></div>`);
+  $("#rfCancel").addEventListener("click", cancelDeleteFlow);
+  $("#rfForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const email = $("#rfEmail").value.trim();
+    $("#rfGo").disabled = true;
+    try {
+      await fb.signInWithLink(fb.auth, email, location.href);
+      cycleResetConfirmStep();
+    } catch (err) {
+      $("#rfMsg").textContent = err?.code === "auth/invalid-action-code" || err?.code === "auth/expired-action-code"
+        ? "This reset link has expired or was already used. Request a new one from Profile > Period tracker > Reset period tracker."
+        : err?.code === "auth/invalid-email" ? "That email doesn't match the link. Use the email the link was sent to." : authError(err);
+      $("#rfMsg").hidden = false;
+      $("#rfGo").disabled = false;
+    }
+  });
+}
+
+async function cycleResetConfirmStep() {
+  const user = fb.auth.currentUser;
+  state.user = user;
+  try { state.profile = (await fb.getDoc(fb.doc(`users/${user.uid}`))).data() || {}; } catch { state.profile = state.profile || {}; }
+  const name = state.profile?.username || user.email;
+  const starts = (state.profile?.cycle?.starts || []).length;
+  deleteCard(`
+    <h2>Reset the period tracker?</h2>
+    <p class="lead">For <b>${esc(name)}</b>: this deletes ${starts ? `all ${starts} logged period${starts === 1 ? "" : "s"}` : "all logged periods"} (starts and ends), cycle and period lengths, daily flow, symptom and mood logs, and period reminder settings. Food, weight and everything else stay. It can't be undone.</p>
+    <button class="primary" id="rcGo" style="background:var(--over)">Reset period tracker</button>
+    <p class="form-msg err" id="rcMsg" hidden></p>
+    <div class="auth-links"><button id="rcCancel">Keep my period data</button></div>`);
+  $("#rcCancel").addEventListener("click", cancelDeleteFlow);
+  $("#rcGo").addEventListener("click", async (e) => {
+    const ok = await confirmDialog("Are you sure?", "All period tracker data for this account will be deleted.", "Reset");
+    if (!ok) return;
+    e.target.disabled = true; e.target.textContent = "Resetting…";
+    try {
+      await resetCycleData();
+      try { localStorage.removeItem("gct.resetEmail"); } catch { /* optional */ }
+      history.replaceState(null, "", appUrl());
+      deleteCard(`<h2>Period tracker reset</h2><p class="lead">All period data for ${esc(name)} has been deleted. Everything else is as it was.</p>
+        <button class="primary" id="rcDone">Open the app</button>`);
+      $("#rcDone").addEventListener("click", () => location.replace(appUrl()));
+    } catch (err) {
+      console.error(err);
+      $("#rcMsg").textContent = "Couldn't finish resetting. Check your connection and open the link again, or request a new one.";
+      $("#rcMsg").hidden = false;
+      e.target.disabled = false; e.target.textContent = "Reset period tracker";
+    }
+  });
 }
 
 function deleteCard(html) {
