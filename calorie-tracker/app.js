@@ -166,13 +166,16 @@ function writeDay(dateKey, day) {
   return queueWrite(path, () => fb.setDoc(fb.doc(path), { month, days: { [dateKey]: day }, updatedAt: new Date().toISOString() }, { merge: true }));
 }
 
-function updateProfile(patch) {
+// Saves part of the profile. Normally nested objects are deep-merged (like Firestore's merge). With
+// { replace: true } each top-level field in the patch replaces the stored one entirely, so keys removed
+// from it are really deleted (used for the period tracker's data).
+function updateProfile(patch, { replace = false } = {}) {
   if (!state.profile) return Promise.resolve();
   const isObj = (v) => v && typeof v === "object" && !Array.isArray(v);
   const merge = (a, b) => { const o = { ...a }; for (const [k, v] of Object.entries(b)) o[k] = isObj(v) && isObj(o[k]) ? merge(o[k], v) : v; return o; };
-  state.profile = merge(state.profile, patch); // same deep merge Firestore applies
+  state.profile = replace ? { ...state.profile, ...patch } : merge(state.profile, patch);
   const path = userPath();
-  return queueWrite(path, () => fb.setDoc(fb.doc(path), patch, { merge: true }));
+  return queueWrite(path, () => fb.setDoc(fb.doc(path), patch, replace ? { mergeFields: Object.keys(patch) } : { merge: true }));
 }
 
 // ---------- Subscriptions ----------
@@ -400,16 +403,21 @@ function renderHeader() {
 // Logged period start dates live in the profile (profile.cycle.starts). Everything else is worked out from them
 // with the standard cycle model: ovulation about 14 days before the next period, a fertile window of the 5 days
 // before ovulation plus ovulation day and the day after, and PMS in the last ~5 days. Predictions are estimates.
-const CYCLE_DEFAULT = 28, PERIOD_DEFAULT = 5;
+const CYCLE_DEFAULT = 28, PERIOD_DEFAULT = 5, CYCLE_MIN_GAP = 14;
 const isYmdStr = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
 const dayDiff = (a, b) => Math.round((parseYmd(b) - parseYmd(a)) / 86400000);
 
 function cycleCfg() {
   const c = state.profile?.cycle || {};
-  const starts = [...new Set((c.starts || []).filter(isYmdStr))].sort();
-  // Logged last days of bleeding: { start: end }, kept only when within 14 days of that start.
+  // Starts closer than 14 days to the one before can't be separate periods; keep the earlier one.
+  const starts = [];
+  for (const st of [...new Set((c.starts || []).filter(isYmdStr))].sort()) if (!starts.length || dayDiff(starts[starts.length - 1], st) >= CYCLE_MIN_GAP) starts.push(st);
+  // Logged last days of bleeding: { start: end }, kept only when within 14 days of that start and before the next one.
   const ends = {};
-  for (const [st, en] of Object.entries(c.ends || {})) if (starts.includes(st) && isYmdStr(en) && en >= st && dayDiff(st, en) <= 13) ends[st] = en;
+  for (const [st, en] of Object.entries(c.ends || {})) {
+    const i = starts.indexOf(st);
+    if (i >= 0 && isYmdStr(en) && en >= st && dayDiff(st, en) <= 13 && (i === starts.length - 1 || en < starts[i + 1])) ends[st] = en;
+  }
   const plens = starts.filter((st) => ends[st]).map((st) => dayDiff(st, ends[st]) + 1);
   const recentP = plens.slice(-6);
   const autoP = recentP.length ? Math.round(recentP.reduce((a, b) => a + b, 0) / recentP.length) : null;
@@ -678,13 +686,21 @@ function renderCycleDay() {
   // A day inside an already-logged period can't be a new start, so it only offers the end options.
   const ownerEnd = owner ? (cfg.ends[owner] || shiftDay(owner, cfg.periodLen - 1)) : null;
   const inPeriod = owner && !isStart && k <= ownerEnd;
+  // Nor can a day within 14 days of another logged period start.
+  const nextStart = cfg.starts.find((st) => st > k);
+  const tooClose = !isStart && ((owner && dayDiff(owner, k) < CYCLE_MIN_GAP) || (nextStart && dayDiff(k, nextStart) < CYCLE_MIN_GAP));
+  let closeNote = "";
   if (isStart) btns.push(`<button class="secondary danger" data-cyact="remove">Remove period start</button>`);
-  else if (k <= todayKey() && !inPeriod) btns.push(`<button class="secondary" data-cyact="start">🩸 Period started this day</button>`);
+  else if (k <= todayKey() && !inPeriod && !tooClose) btns.push(`<button class="secondary" data-cyact="start">🩸 Period started this day</button>`);
+  else if (k <= todayKey() && tooClose && !inPeriod) {
+    const near = owner && dayDiff(owner, k) < CYCLE_MIN_GAP ? owner : nextStart;
+    closeNote = `<p class="cy-sel-note">Can't be a new period: it's within 2 weeks of the one that started ${esc(prettyDate(near, { day: "numeric", month: "short" }))}. If that date was wrong, select it and remove it first.</p>`;
+  }
   if (isEnd) btns.push(`<button class="secondary danger" data-cyact="unend">Remove period end</button>`);
   else if (canEnd) btns.push(`<button class="secondary" data-cyact="end">Period ended this day</button>`);
   const bar = $("#cySelBar");
   if (bar) bar.innerHTML = `<div class="cy-selbar"><div class="cy-sel-title">Selected: <b>${esc(prettyDate(k, { weekday: "short", day: "numeric", month: "short", year: k.slice(0, 4) === todayKey().slice(0, 4) ? undefined : "numeric" }))}</b>${k === todayKey() ? " (today)" : ""}</div>
-    ${btns.length ? `<div class="cy-sel-btns">${btns.join("")}</div>` : `<p class="cy-sel-note">This day is in the future, so there's nothing to log yet.</p>`}</div>`;
+    ${btns.length ? `<div class="cy-sel-btns">${btns.join("")}</div>` : ""}${closeNote}${!btns.length && !closeNote ? `<p class="cy-sel-note">${k > todayKey() ? "This day is in the future, so there's nothing to log yet." : "Nothing to log for this day."}</p>` : ""}</div>`;
   const actions = "";
   const log = cyLog(k) || {};
   const chip = (group, id, label, on) => `<button class="cy-chip${on ? " on" : ""}" data-cylog="${group}:${id}" aria-pressed="${on}">${esc(label)}</button>`;
@@ -729,18 +745,22 @@ const lengthReasons = (short) => `<details class="cy-reasons"><summary>Why a per
   : ["Stress or illness", "Starting or stopping hormonal birth control, or a copper IUD", "Hormone changes such as PCOS or thyroid problems", "Fibroids or polyps (more common later in life)", "Natural variation from cycle to cycle"]).map((r) => `<li>${esc(r)}</li>`).join("")}</ul><p>See a doctor if bleeding lasts more than 7 days, soaks a pad or tampon every hour or two, or is much heavier than usual.</p></details>`;
 
 async function saveCycle(patch) {
+  const cfg = cycleCfg();
   const cur = state.profile?.cycle || {};
-  const next = { ...cur, ...patch };
-  await updateProfile({ cycle: next });
-  if (state.profile) state.profile.cycle = next;
+  // Always save the cleaned-up starts/ends, replacing what was stored.
+  const next = { ...cur, starts: cfg.starts, ends: cfg.ends, ...patch };
+  await updateProfile({ cycle: next }, { replace: true });
 }
 
 function addPeriodStart(k) {
   const cfg = cycleCfg();
   if (cfg.starts.includes(k)) { toast("Already logged"); return; }
-  // Days inside an already-logged period aren't a new start.
+  if (k > todayKey()) { toast("That date is in the future"); return; }
+  // A new period must be at least 14 days from the logged periods before and after it.
   const prev = cfg.starts.filter((s) => s < k).pop();
-  if (prev && dayDiff(prev, k) < cfg.periodLen) { toast(`That's within the period that started ${prettyDate(prev)}`); return; }
+  const next = cfg.starts.find((s) => s > k);
+  if (prev && dayDiff(prev, k) < CYCLE_MIN_GAP) { toast(`Too close to the period that started ${prettyDate(prev)} (${dayDiff(prev, k)} days). If that date was wrong, remove it first.`); return; }
+  if (next && dayDiff(k, next) < CYCLE_MIN_GAP) { toast(`Too close to the period that started ${prettyDate(next)} (${dayDiff(k, next)} days). If that date was wrong, remove it first.`); return; }
   saveCycle({ starts: [...cfg.starts, k].sort().slice(-60) }).then(() => { toast("Period start saved"); renderCycleView(); }).catch(() => {});
 }
 function removePeriodStart(k) {
@@ -755,6 +775,8 @@ function setPeriodEnd(k) {
   if (!owner) { toast("Log when the period started first"); return; }
   if (k > todayKey()) { toast("That date is in the future"); return; }
   if (dayDiff(owner, k) > 13) { toast(`That's more than 2 weeks after the period that started ${prettyDate(owner)}. Log a new start instead?`); return; }
+  const next = cfg.starts.find((s) => s > owner);
+  if (next && k >= next) { toast("That's on or after the next period's start"); return; }
   saveCycle({ ends: { ...cfg.ends, [owner]: k } }).then(() => { toast(`Period end saved: ${dayDiff(owner, k) + 1} day${dayDiff(owner, k) ? "s" : ""}`); renderCycleView(); }).catch(() => {});
 }
 function removePeriodEnd(k) {
@@ -2520,6 +2542,10 @@ const VIEWS = {
     renderMealTabs(false);
     const t = today0();
     cyc.y = t.getFullYear(); cyc.m = t.getMonth(); cyc.sel = todayKey(); cyc.loaded = new Set();
+    // Clean up impossible entries saved before the checks existed (starts under 14 days apart, stray ends).
+    { const raw = state.profile?.cycle || {}, cfg = cycleCfg();
+      const rawStarts = [...new Set((raw.starts || []).filter(isYmdStr))].sort();
+      if (rawStarts.length !== cfg.starts.length || Object.keys(raw.ends || {}).length !== Object.keys(cfg.ends).length) saveCycle({}).catch(() => {}); }
     body.innerHTML = `
       <div id="cyHead"></div>
       <div id="cyQuick"></div>
@@ -2554,6 +2580,17 @@ const VIEWS = {
       const b = e.target.closest("[data-cyact]");
       if (!b) return;
       const act = b.dataset.cyact;
+      // Saving actions pause briefly after each tap, so a quick double tap can't log and then undo.
+      const saving = ["today", "start", "end", "end-today", "remove", "unend"].includes(act);
+      if (saving && Date.now() < (cyc.busyUntil || 0)) return;
+      // Removing needs a second, deliberate tap.
+      if ((act === "remove" || act === "unend") && !b.classList.contains("armed")) {
+        b.classList.add("armed"); b.dataset.label = b.textContent; b.textContent = "Tap again to remove";
+        cyc.busyUntil = Date.now() + 600;
+        setTimeout(() => { if (b.isConnected) { b.classList.remove("armed"); b.textContent = b.dataset.label; } }, 4000);
+        return;
+      }
+      if (saving) cyc.busyUntil = Date.now() + 900;
       if (act === "prev") { cyc.m--; if (cyc.m < 0) { cyc.m = 11; cyc.y--; } renderCycleMonth(); }
       else if (act === "next") { cyc.m++; if (cyc.m > 11) { cyc.m = 0; cyc.y++; } renderCycleMonth(); }
       else if (act === "today") addPeriodStart(todayKey());

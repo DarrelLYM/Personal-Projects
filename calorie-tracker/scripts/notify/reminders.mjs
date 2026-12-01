@@ -83,9 +83,14 @@ const isYmd = (s) => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s);
 const avg = (a) => Math.round(a.reduce((x, y) => x + y, 0) / a.length);
 
 export function cycleNumbers(c = {}) {
-  const starts = [...new Set((c.starts || []).filter(isYmd))].sort();
+  // Same clean-up as the app: starts at least 14 days apart (keeping the earlier), ends before the next start.
+  const starts = [];
+  for (const st of [...new Set((c.starts || []).filter(isYmd))].sort()) if (!starts.length || dayDiff(starts[starts.length - 1], st) >= 14) starts.push(st);
   const ends = {};
-  for (const [st, en] of Object.entries(c.ends || {})) if (starts.includes(st) && isYmd(en) && en >= st && dayDiff(st, en) <= 13) ends[st] = en;
+  for (const [st, en] of Object.entries(c.ends || {})) {
+    const i = starts.indexOf(st);
+    if (i >= 0 && isYmd(en) && en >= st && dayDiff(st, en) <= 13 && (i === starts.length - 1 || en < starts[i + 1])) ends[st] = en;
+  }
   const plens = starts.filter((st) => ends[st]).map((st) => dayDiff(st, ends[st]) + 1).slice(-6);
   const manualP = Number(c.period) >= 2 && Number(c.period) <= 10 ? Math.round(Number(c.period)) : null;
   const periodLen = Math.min(10, Math.max(2, (plens.length ? avg(plens) : null) || manualP || 5));

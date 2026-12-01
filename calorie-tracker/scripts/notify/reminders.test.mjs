@@ -96,3 +96,9 @@ test("no 'expected' reminders once the period is late or with no history", () =>
   assert.equal(decideCycle(cn, cyc, { date: "2026-12-02", hour: 9 }).message, null);
   assert.equal(decideCycle(cn, { starts: [] }, { date: "2026-12-02", hour: 9 }).message, null);
 });
+
+test("impossible data is cleaned the same way as the app", () => {
+  const n = cycleNumbers({ starts: ["2026-11-03", "2026-11-05", "2026-11-09", "2026-11-20"], ends: { "2026-11-03": "2026-11-21", "2026-11-20": "2026-11-23" } });
+  assert.deepEqual(n.starts, ["2026-11-03", "2026-11-20"]);
+  assert.deepEqual(n.ends, { "2026-11-20": "2026-11-23" });
+});
