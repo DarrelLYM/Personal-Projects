@@ -3462,13 +3462,26 @@ async function requestEmailChange(newEmail, password) {
 // ---------- Account deletion (confirmed through an emailed link) ----------
 async function requestDeletionLink(email) {
   try { localStorage.setItem("gct.deleteEmail", email); } catch { /* optional */ }
-  await fb.sendSignInLink(fb.auth, email, { url: appUrl() + "?confirm=delete", handleCodeInApp: true });
+  await fb.sendSignInLink(fb.auth, email, { url: appUrl() + "?confirm=delete&u=" + encodeURIComponent(state.user?.uid || ""), handleCodeInApp: true });
+}
+
+// Second safeguard for emailed delete/reset links: the link names the account it was requested for, and only
+// that account can complete it (Firebase also only accepts the email address the link was sent to).
+function linkIsForThisAccount(user) {
+  const want = new URL(location.href).searchParams.get("u");
+  return !want || (user && user.uid === want);
+}
+function wrongAccountCard(what) {
+  deleteCard(`<h2>This link is for a different account</h2>
+    <p class="lead">This ${what} link was requested by another account, so nothing has been changed. Sign in to that account and request a new link if you need one.</p>
+    <button class="primary" id="waDone">Back to the app</button>`);
+  $("#waDone").addEventListener("click", cancelDeleteFlow);
 }
 
 // ---------- Period tracker reset, confirmed by an emailed link (like account deletion) ----------
 async function requestCycleResetLink(email) {
   try { localStorage.setItem("gct.resetEmail", email); } catch { /* optional */ }
-  await fb.sendSignInLink(fb.auth, email, { url: appUrl() + "?confirm=reset-cycle", handleCodeInApp: true });
+  await fb.sendSignInLink(fb.auth, email, { url: appUrl() + "?confirm=reset-cycle&u=" + encodeURIComponent(state.user?.uid || ""), handleCodeInApp: true });
 }
 
 function cycleResetFlowStart() {
@@ -3504,6 +3517,7 @@ function cycleResetFlowStart() {
 async function cycleResetConfirmStep() {
   const user = fb.auth.currentUser;
   state.user = user;
+  if (!linkIsForThisAccount(user)) { wrongAccountCard("reset"); return; }
   try { state.profile = (await fb.getDoc(fb.doc(`users/${user.uid}`))).data() || {}; } catch { state.profile = state.profile || {}; }
   const name = state.profile?.username || user.email;
   const starts = (state.profile?.cycle?.starts || []).length;
@@ -3571,6 +3585,7 @@ function deleteFlowStart() {
 async function deleteConfirmStep() {
   const user = fb.auth.currentUser;
   state.user = user;
+  if (!linkIsForThisAccount(user)) { wrongAccountCard("delete"); return; }
   let username = "";
   try { const snap = await fb.getDoc(fb.doc(`users/${user.uid}`)); username = snap.exists() ? snap.data().username || "" : ""; } catch { /* shown below */ }
   deleteCard(`
