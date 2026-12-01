@@ -3649,6 +3649,15 @@ async function afterProfileLoad() {
       if (p.username) await fb.setDoc(fb.doc(`usernames/${p.username.toLowerCase()}`), { uid: state.user.uid, email }, { merge: true });
     } catch (e) { console.error(e); }
   }
+  // Username sign-in needs the email on the username record. A short-lived version removed it,
+  // so put it back if it's missing or out of date.
+  if (email && p?.username) {
+    try {
+      const ref = fb.doc(`usernames/${p.username.toLowerCase()}`);
+      const snap = await fb.getDoc(ref);
+      if (snap.exists() && snap.data().uid === state.user.uid && snap.data().email !== email) await fb.setDoc(ref, { uid: state.user.uid, email });
+    } catch (e) { console.warn("username record repair", e); }
+  }
   // Keep this device's notification token fresh.
   if ((notifySettings().enabled || cycleNotifySettings().enabled) && typeof Notification !== "undefined" && Notification.permission === "granted") {
     registerThisDevice({ quiet: true }).catch((e) => console.warn("push refresh", e));
