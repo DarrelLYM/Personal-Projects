@@ -396,12 +396,42 @@
   .cal-key { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-3); }
   .chip-btn { padding: 8px 16px; border-radius: 99px; background: var(--soft); color: var(--purple); font-weight: 600; font-size: 14px; }
   /* ---------- Period tracker (colours are the same in every theme) ---------- */
-  .ph-period { --ph: #e5484d; --ph-soft: rgba(229,72,77,.16); }
-  .ph-follicular { --ph: #8b8fa8; --ph-soft: transparent; }
-  .ph-fertile { --ph: #0d9488; --ph-soft: rgba(20,184,166,.16); }
-  .ph-ovulation { --ph: #0d9488; --ph-soft: rgba(20,184,166,.32); }
-  .ph-luteal { --ph: #7c5cd6; --ph-soft: rgba(124,92,214,.10); }
-  .ph-pms { --ph: #d97706; --ph-soft: rgba(245,158,11,.18); }
+  /* Each phase colour comes from --c-<phase> (set from Profile -> Period tracker), with these defaults. */
+  .ph-period { --ph: var(--c-period, #e5484d); --ph-soft: color-mix(in srgb, var(--ph) 18%, transparent); --ph-ink: var(--c-period-ink, #fff); }
+  .ph-follicular { --ph: var(--c-follicular, #8b8fa8); --ph-soft: color-mix(in srgb, var(--ph) 9%, transparent); }
+  .ph-fertile { --ph: var(--c-fertile, #0d9488); --ph-soft: color-mix(in srgb, var(--ph) 18%, transparent); }
+  .ph-ovulation { --ph: var(--c-ovulation, #0d9488); --ph-soft: color-mix(in srgb, var(--ph) 34%, transparent); }
+  .ph-luteal { --ph: var(--c-luteal, #8b5cf6); --ph-soft: color-mix(in srgb, var(--ph) 12%, transparent); }
+  .ph-pms { --ph: var(--c-pms, #f97316); --ph-soft: color-mix(in srgb, var(--ph) 18%, transparent); }
+  .ph-late { --ph: var(--c-period, #e5484d); --ph-soft: repeating-linear-gradient(135deg, color-mix(in srgb, var(--ph) 16%, transparent) 0 4px, transparent 4px 8px); }
+  .cy-cell.ph-late { border: 2px dashed var(--ph); }
+  .cy-timing { margin: 8px 0 0 !important; }
+  .cy-timing b { color: var(--ink); }
+  .cy-reasons { margin-top: 10px; background: var(--bg); border-radius: 12px; padding: 10px 12px; font-size: 13.5px; color: var(--ink-2); }
+  .cy-reasons summary { cursor: pointer; font-weight: 600; color: var(--ink); }
+  .cy-reasons ul { margin: 8px 0 0; padding-left: 18px; line-height: 1.5; }
+  .cy-reasons p { margin: 8px 0 0; font-size: 12.5px; color: var(--ink-3); }
+  .on-time { color: #0e8a45; font-weight: 600; }
+  .off-time { color: #d97706; font-weight: 600; }
+  .cy-settings { background: var(--card); border-radius: 16px; padding: 12px 14px; box-shadow: var(--shadow); }
+  .cy-switch { display: flex; align-items: center; gap: 12px; cursor: pointer; }
+  .cy-switch span { flex: 1; display: flex; flex-direction: column; }
+  .cy-switch small { color: var(--ink-3); font-size: 12px; margin-top: 2px; }
+  .cy-switch input { position: absolute; opacity: 0; pointer-events: none; }
+  .cy-switch i { width: 46px; height: 28px; border-radius: 99px; background: var(--line); position: relative; flex: none; transition: background .2s; }
+  .cy-switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.25); transition: transform .2s; }
+  .cy-switch input:checked + i { background: var(--purple); }
+  .cy-switch input:checked + i::after { transform: translateX(18px); }
+  .cy-switch input:focus-visible + i { outline: 2px solid var(--purple-2); outline-offset: 2px; }
+  .cy-colors-head { display: flex; justify-content: space-between; align-items: center; margin: 14px 0 6px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .cy-colors-head .link-btn { padding: 0; margin: 0; width: auto; flex: none; }
+  .cy-colors-head b { white-space: nowrap; }
+  .cy-color-row { padding: 8px 0; }
+  .cy-color-row > span { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+  .cy-color-row > span i { width: 12px; height: 12px; border-radius: 4px; background: var(--ph); }
+  .cy-swatches { display: flex; flex-wrap: wrap; gap: 6px; }
+  .cy-swatches button { width: 26px; height: 26px; border-radius: 50%; background: var(--sw); border: 2px solid var(--card); box-shadow: 0 0 0 1px var(--line); }
+  .cy-swatches button.on { box-shadow: 0 0 0 2px var(--ink); }
   .cy-empty { background: var(--card); border-radius: 16px; padding: 14px; margin: 0 0 12px; color: var(--ink-2); line-height: 1.5; }
   .cy-today { display: flex; align-items: center; gap: 14px; background: var(--card); border-radius: 18px; padding: 14px; box-shadow: var(--shadow); border-left: 6px solid var(--ph); }
   .cy-day { text-align: center; min-width: 64px; }
@@ -417,8 +447,8 @@
   .cy-cell:not([class*="ph-"]) { background: var(--card); }
   .cy-cell b { font-size: 15px; font-weight: 500; font-variant-numeric: tabular-nums; }
   .cy-cell small { font-size: 9.5px; color: var(--ph, var(--ink-3)); font-weight: 700; }
-  .cy-cell.ph-period:not(.pred) { background: var(--ph); color: #fff; }
-  .cy-cell.ph-period:not(.pred) small { color: rgba(255,255,255,.85); }
+  .cy-cell.ph-period:not(.pred) { background: var(--ph); color: var(--ph-ink, #fff); }
+  .cy-cell.ph-period:not(.pred) small { color: var(--ph-ink, #fff); opacity: .85; }
   .cy-cell.ph-ovulation:not(.pred) { border-color: var(--ph); }
   .cy-cell.pred { opacity: .75; border-style: dashed; border-color: var(--ph-soft); }
   .cy-cell.pred.ph-period, .cy-cell.pred.ph-ovulation { border-color: var(--ph); }

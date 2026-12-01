@@ -393,6 +393,7 @@ function renderHeader() {
     : state.selectedDate.toLocaleDateString("en-SG", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
   $("#todayPill").hidden = sel === todayKey();
   $("#cycleBtn").hidden = !!state.profile?.cycleHidden;
+  applyCycleColors();
 }
 
 // ---------- Period tracker ----------
@@ -420,10 +421,22 @@ function cycleInfo(dateKey, cfg = cycleCfg()) {
   const before = cfg.starts.filter((s) => s <= dateKey);
   if (!before.length) return null;
   const L = cfg.cycleLen;
+  const t = todayKey();
+  const lastStart = cfg.starts[cfg.starts.length - 1];
+  const overdueBy = dayDiff(shiftDay(lastStart, L), t); // > 0: the next period hasn't been logged yet and is late
   let start = before[before.length - 1];
   let day = dayDiff(start, dateKey) + 1;
   let rolled = false;
-  if (day > L) { const k = Math.floor((day - 1) / L); start = shiftDay(start, k * L); day -= k * L; rolled = true; }
+  if (start === lastStart && overdueBy > 0 && day > L) {
+    if (dateKey <= t) {
+      // Days past the expected start with no period logged yet: show them as late, not as a made-up new cycle.
+      // The expected day itself is "due" (0 days late); lateness counts from the day after.
+      return { day, L, phase: "late", start, predicted: false, lateBy: day - L - 1, phaseDay: day - L, phaseLen: overdueBy + 1, P: cfg.periodLen };
+    }
+    // Future days: predict as if the late period starts tomorrow.
+    const base = shiftDay(t, 1), d = dayDiff(base, dateKey), k = Math.floor(d / L);
+    start = shiftDay(base, k * L); day = d - k * L + 1; rolled = true;
+  } else if (day > L) { const k = Math.floor((day - 1) / L); start = shiftDay(start, k * L); day -= k * L; rolled = true; }
   const P = Math.min(cfg.periodLen, L - 10);
   const ov = Math.max(P + 3, L - 14);
   const fertile = [Math.max(P + 1, ov - 5), ov + 1];
@@ -439,8 +452,39 @@ function cycleInfo(dateKey, cfg = cycleCfg()) {
   return { day, L, phase, start, ov, fertile, P, predicted, phaseDay: phase === "fertile" ? day - fertile[0] + 1 : day - from + 1, phaseLen: phase === "fertile" ? fertile[1] - fertile[0] + 1 : to - from + 1 };
 }
 
+// How early or late each logged period came, compared with the cycle length expected at that time
+// (the average of the cycles before it, or the set/default length for the first).
+function periodDeviations(cfg = cycleCfg()) {
+  const out = {};
+  const lens = [];
+  for (let i = 1; i < cfg.starts.length; i++) {
+    const len = dayDiff(cfg.starts[i - 1], cfg.starts[i]);
+    if (len < 15 || len > 60) { out[cfg.starts[i]] = { len, gap: true }; continue; }
+    const recent = lens.slice(-6);
+    const expected = recent.length ? Math.round(recent.reduce((a, b) => a + b, 0) / recent.length) : (cfg.manual || CYCLE_DEFAULT);
+    out[cfg.starts[i]] = { len, expected, dev: len - expected };
+    lens.push(len);
+  }
+  return out;
+}
+const timingText = (dev) => (Math.abs(dev) <= 2 ? "on time" : `${Math.abs(dev)} days ${dev < 0 ? "early" : "late"}`);
+const LATE_REASONS = ["Stress or a big change (exams, work, emotional events)", "Illness, even a bad cold or fever", "Travel, jet lag or changes in sleep", "Big changes in weight or eating; eating much less than usual can delay or stop periods", "Hard training or a sudden jump in exercise", "Starting, stopping or changing hormonal birth control or other medicines", "Hormone conditions such as PCOS or thyroid problems", "Pregnancy, if there's any chance of it: a home test is reliable from the first day of a missed period"];
+const EARLY_REASONS = ["Stress or a busy, tiring stretch", "Illness", "Changes in sleep, travel or time zones", "Big changes in weight, eating or exercise", "Starting, stopping or changing hormonal birth control (including the morning-after pill)", "Spotting or mid-cycle bleeding mistaken for a period", "Natural variation: cycles often shift by a few days"];
+const REASON_NOTE = "A few days early or late is normal. See a doctor if periods are often more than a week off, stop for 3 months, come less than 21 days apart, or come with very heavy bleeding or pain.";
+const reasonsBox = (late, open = false) => `<details class="cy-reasons"${open ? " open" : ""}><summary>Possible reasons it came ${late ? "late" : "early"}</summary><ul>${(late ? LATE_REASONS : EARLY_REASONS).map((r) => `<li>${esc(r)}</li>`).join("")}</ul><p>${esc(REASON_NOTE)}</p></details>`;
+
 // General information about each phase. It varies a lot from person to person.
 const PHASES = {
+  late: {
+    name: "Period late", icon: "⏳", cls: "ph-late",
+    about: "The next period was expected by now but hasn't been logged. The calendar will re-plan as soon as you log it.",
+    symptoms: ["PMS-type symptoms can carry on: bloating, tender breasts, cravings, mood changes"],
+    energy: "Varies.",
+    mood: "Waiting can be stressful, and stress itself can delay a period further.",
+    appetite: "May stay higher, like the days before a period.",
+    weight: "Water weight may stay up until the period starts.",
+    tips: ["If you have any chance of being pregnant, a home test is reliable from the first day of a missed period", "Log the day it starts so predictions stay accurate"],
+  },
   period: {
     name: "Period", icon: "🩸", cls: "ph-period",
     about: "The lining of the uterus sheds. Oestrogen and progesterone are at their lowest.",
@@ -507,6 +551,22 @@ const cycleIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" st
 
 const cyc = { y: 0, m: 0, sel: null };
 
+// Phase colours (Profile -> Period tracker). Stored as names in profile.cycleColors.
+const CY_COLORS = [["red", "Red", "#e5484d"], ["orange", "Orange", "#f97316"], ["yellow", "Yellow", "#eab308"], ["green", "Green", "#22c55e"], ["teal", "Teal", "#0d9488"],
+  ["blue", "Blue", "#3b82f6"], ["indigo", "Indigo", "#6366f1"], ["violet", "Violet", "#8b5cf6"], ["pink", "Pink", "#ec4899"], ["grey", "Grey", "#8b8fa8"]];
+const CY_DEFAULTS = { period: "red", follicular: "grey", fertile: "teal", ovulation: "teal", luteal: "violet", pms: "orange" };
+const CY_PHASE_KEYS = ["period", "follicular", "fertile", "ovulation", "luteal", "pms"];
+const cycleColors = () => ({ ...CY_DEFAULTS, ...Object.fromEntries(Object.entries(state.profile?.cycleColors || {}).filter(([k, v]) => k in CY_DEFAULTS && CY_COLORS.some(([c]) => c === v))) });
+function applyCycleColors() {
+  const root = document.documentElement.style;
+  for (const [phase, name] of Object.entries(cycleColors())) {
+    const hex = (CY_COLORS.find(([c]) => c === name) || CY_COLORS[0])[2];
+    root.setProperty(`--c-${phase}`, hex);
+    // Text on a solid fill: dark on light colours (yellow), white otherwise.
+    root.setProperty(`--c-${phase}-ink`, name === "yellow" ? "#3b2f00" : "#fff");
+  }
+}
+
 function cycleHeadline(cfg) {
   const t = todayKey();
   const i = cycleInfo(t, cfg);
@@ -515,6 +575,12 @@ function cycleHeadline(cfg) {
   const next = shiftDay(i.start, i.L);
   const last = cfg.starts[cfg.starts.length - 1];
   const late = dayDiff(shiftDay(last, i.L), t);
+  if (late > 0) return { html: `
+    <div class="cy-today ph-late">
+      <div class="cy-day">Day <b>${i.day}</b><small>expected ~${i.L}</small></div>
+      <div class="cy-txt"><b>⏳ Period ${late} day${late === 1 ? "" : "s"} late</b><span>Expected ${esc(prettyDate(shiftDay(last, i.L), { weekday: "short", day: "numeric", month: "short" }))}. Log it when it starts and the calendar will adjust.</span></div>
+    </div>
+    ${late >= 3 ? reasonsBox(true) : `<p class="cy-next">A day or two late is common.</p>`}` };
   const nextTxt = late > 0
     ? `Your period was expected ${late === 1 ? "yesterday" : `${late} days ago`}. Log it when it starts.`
     : (() => { const n = dayDiff(t, next); return `Next period expected <b>${esc(prettyDate(next, { weekday: "short", day: "numeric", month: "short" }))}</b>${n === 0 ? " (today)" : n === 1 ? " (tomorrow)" : ` (in ${n} days)`}`; })();
@@ -543,7 +609,7 @@ function renderCycleMonth() {
     const info = cycleInfo(k, cfg);
     const ph = info ? PHASES[info.phase] : null;
     const cls = ["cy-cell", ph ? ph.cls : "", info?.predicted ? "pred" : "", k === today ? "today" : "", k === cyc.sel ? "sel" : "", starts.has(k) ? "start" : ""].filter(Boolean).join(" ");
-    html += `<button class="${cls}" data-cy="${k}" aria-label="${esc(prettyDate(k, { weekday: "long", day: "numeric", month: "long" }))}${info ? `, cycle day ${info.day}, ${ph.name}` : ""}"><b>${n}</b>${info ? `<small>${info.day}</small>` : ""}</button>`;
+    html += `<button class="${cls}" data-cy="${k}" aria-label="${esc(prettyDate(k, { weekday: "long", day: "numeric", month: "long" }))}${info ? `, cycle day ${info.day}, ${ph.name}` : ""}"><b>${n}</b>${info ? `<small>${info.phase === "late" ? (info.lateBy ? `+${info.lateBy}` : "due") : info.day}</small>` : ""}</button>`;
   }
   grid.innerHTML = html;
   renderCycleDay();
@@ -563,10 +629,15 @@ function renderCycleDay() {
   if (!info) { box.innerHTML = `<div class="cy-detail"><h4>${title}</h4><p class="muted" style="text-align:left">No cycle info for this day: it's before your first logged period.</p>${actions}</div>`; return; }
   const ph = PHASES[info.phase];
   const list = (a) => `<ul>${a.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  const dv = isStart ? periodDeviations(cfg)[k] : null;
+  const timing = !dv || dv.gap ? (dv?.gap ? `<p class="cy-timing">${dv.len} days since the period before, which is unusually ${dv.len < 15 ? "short" : "long"}; it isn't counted in your average. If you missed logging a period, add it.</p>` : "")
+    : `<p class="cy-timing"><b>This period came ${timingText(dv.dev)}</b>: a ${dv.len}-day cycle vs ~${dv.expected} expected.</p>${Math.abs(dv.dev) >= 3 ? reasonsBox(dv.dev > 0) : ""}`;
   box.innerHTML = `<div class="cy-detail ${ph.cls}">
     <h4>${title}</h4>
-    <div class="cy-badge"><span>${ph.icon} ${esc(ph.name)}</span><span>Cycle day ${info.day} of ~${info.L}${info.phaseLen > 1 ? ` · ${info.phase === "period" ? "period" : "phase"} day ${info.phaseDay} of ${info.phaseLen}` : ""}${info.predicted ? " · predicted" : ""}</span></div>
+    <div class="cy-badge"><span>${ph.icon} ${esc(ph.name)}</span><span>${info.phase === "late" ? `Cycle day ${info.day} · ${info.lateBy ? `${info.lateBy} day${info.lateBy === 1 ? "" : "s"} past the expected start` : "the day the period was expected"}` : `Cycle day ${info.day} of ~${info.L}${info.phaseLen > 1 ? ` · ${info.phase === "period" ? "period" : "phase"} day ${info.phaseDay} of ${info.phaseLen}` : ""}${info.predicted ? " · predicted" : ""}`}</span></div>
+    ${timing}
     <p>${esc(ph.about)}</p>
+    ${info.phase === "late" && info.lateBy >= 3 ? reasonsBox(true) : ""}
     <div class="section-label">Common symptoms</div>${list(ph.symptoms)}
     <div class="cy-effects">
       <div><b>Energy</b><span>${esc(ph.energy)}</span></div>
@@ -615,10 +686,11 @@ function renderCycleView() {
     </div>
     <p class="note">${cfg.auto ? `Your average from ${cfg.cycles} logged cycle${cfg.cycles === 1 ? "" : "s"} is <b>${cfg.auto} days</b>; it updates as you log more periods.` : "Log two or more periods and the app works out your own average cycle length. Until then it uses 28 days."} Leave cycle length empty to use the ${cfg.auto ? "average" : "default"}.</p>
     <button class="secondary" data-cyact="save-settings">Save lengths</button>
-    ${cfg.starts.length ? `<div class="section-label">Logged period starts</div><ul class="top-foods">${cfg.starts.slice().reverse().slice(0, 12).map((s, idx, arr) => {
-      const older = arr[idx + 1];
-      return `<li><span>${esc(prettyDate(s, { weekday: "short", day: "numeric", month: "short", year: "numeric" }))}</span><span>${older ? `${dayDiff(older, s)}-day cycle` : "first logged"}</span></li>`;
-    }).join("")}</ul>` : ""}`;
+    ${cfg.starts.length ? `<div class="section-label">Logged period starts</div><ul class="top-foods">${(() => { const dvs = periodDeviations(cfg); return cfg.starts.slice().reverse().slice(0, 12).map((s) => {
+      const dv = dvs[s];
+      const tag = !dv ? "first logged" : dv.gap ? `${dv.len}-day gap` : `${dv.len}-day cycle · <span class="${Math.abs(dv.dev) <= 2 ? "on-time" : "off-time"}">${timingText(dv.dev)}</span>`;
+      return `<li><span>${esc(prettyDate(s, { weekday: "short", day: "numeric", month: "short", year: "numeric" }))}</span><span>${tag}</span></li>`;
+    }).join(""); })()}</ul>` : ""}`;
   renderCycleMonth();
 }
 
@@ -2353,7 +2425,7 @@ const VIEWS = {
       </div>
       <div class="cal-dow">${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => `<span>${d}</span>`).join("")}</div>
       <div class="cal-grid" id="cyGrid"></div>
-      <div class="cy-legend">${["period", "follicular", "fertile", "ovulation", "luteal", "pms"].map((p) => `<span class="${PHASES[p].cls}"><i></i>${esc(PHASES[p].name.replace(" (predicted)", "").replace(" (late luteal)", ""))}</span>`).join("")}<span class="pred-key"><i></i>Lighter = predicted</span></div>
+      <div class="cy-legend">${["period", "follicular", "fertile", "ovulation", "luteal", "pms", "late"].map((p) => `<span class="${PHASES[p].cls}"><i></i>${esc(PHASES[p].name.replace(" (predicted)", "").replace(" (late luteal)", ""))}</span>`).join("")}<span class="pred-key"><i></i>Lighter = predicted</span></div>
       <p class="chart-hint">Small number = day of your cycle. Tap a day to see what to expect.</p>
       <div id="cyDay"></div>
       <div class="section-label">Your cycle</div>
@@ -2474,7 +2546,14 @@ const VIEWS = {
         <button class="secondary" data-act="edit-email">Change email</button>
       </div>
       <div class="section-label">Period tracker</div>
-      <button class="secondary" style="margin-top:0" id="cycleToggle">${p.cycleHidden ? "Show the period tracker button" : "Hide the period tracker button"}</button>
+      <div class="cy-settings">
+        <label class="cy-switch"><span><b>Period tracker</b><small>Shows the 🩸 calendar button at the top</small></span><input type="checkbox" id="cycleOn" role="switch"${p.cycleHidden ? "" : " checked"}><i></i></label>
+        <div id="cyColorBox"${p.cycleHidden ? " hidden" : ""}>
+          <div class="cy-colors-head"><b>Phase colours</b><button class="link-btn" id="cyColorReset">Reset</button></div>
+          ${(() => { const cur = cycleColors(); return CY_PHASE_KEYS.map((ph) => `<div class="cy-color-row"><span class="${PHASES[ph].cls}"><i></i>${esc(PHASES[ph].name.replace(" (predicted)", "").replace(" (late luteal)", ""))}</span>
+            <div class="cy-swatches">${CY_COLORS.map(([c, label, hex]) => `<button data-phcolor="${ph}:${c}" class="${cur[ph] === c ? "on" : ""}" style="--sw:${hex}" aria-label="${esc(label)} for ${esc(PHASES[ph].name)}" title="${esc(label)}"></button>`).join("")}</div></div>`).join(""); })()}
+        </div>
+      </div>
       <div class="section-label">Colour theme</div>
       <div class="schemes" id="schemes">${SCHEMES.map((c) => `<button data-scheme="${c.id}" class="${c.id === currentScheme() ? "on" : ""}" aria-pressed="${c.id === currentScheme()}"><i style="background:linear-gradient(135deg, ${c.swatch[0]}, ${c.swatch[1]})"></i>${c.name}</button>`).join("")}</div>
       <div class="section-label">Daily goals</div>
@@ -2512,14 +2591,27 @@ const VIEWS = {
       const goalsNew = { kcal: v("gKcal") || 1800, protein: v("gProtein"), carbs: v("gCarbs"), fat: v("gFat"), sugar: v("gSugar"), sodium: v("gSodium") };
       try { await updateProfile({ goals: goalsNew }); renderAll(); closeSheet(); toast("Goals saved"); } catch { /* toast shown */ }
     });
-    $("#cycleToggle", body).addEventListener("click", (e) => {
-      const hide = !state.profile?.cycleHidden;
+    $("#cycleOn", body).addEventListener("change", (e) => {
+      const hide = !e.currentTarget.checked;
       updateProfile({ cycleHidden: hide }).catch(() => {});
       if (state.profile) state.profile.cycleHidden = hide;
-      e.currentTarget.textContent = hide ? "Show the period tracker button" : "Hide the period tracker button";
+      $("#cyColorBox", body).hidden = hide;
       renderHeader();
-      toast(hide ? "Period tracker hidden" : "Period tracker shown");
+      toast(hide ? "Period tracker turned off" : "Period tracker turned on");
     });
+    const setColors = (next) => {
+      updateProfile({ cycleColors: next }).catch(() => {});
+      if (state.profile) state.profile.cycleColors = next;
+      applyCycleColors();
+      body.querySelectorAll("[data-phcolor]").forEach((b) => { const [ph, c] = b.dataset.phcolor.split(":"); b.classList.toggle("on", cycleColors()[ph] === c); });
+    };
+    $("#cyColorBox", body).addEventListener("click", (e) => {
+      const b = e.target.closest("[data-phcolor]");
+      if (!b) return;
+      const [ph, c] = b.dataset.phcolor.split(":");
+      setColors({ ...cycleColors(), [ph]: c });
+    });
+    $("#cyColorReset", body).addEventListener("click", () => { setColors({ ...CY_DEFAULTS }); toast("Colours reset"); });
     $("#schemes", body).addEventListener("click", (e) => {
       const b = e.target.closest("[data-scheme]");
       if (!b) return;
