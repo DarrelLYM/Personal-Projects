@@ -1283,6 +1283,7 @@ function navPush() {
   try { history.pushState({ gctDepth: navDepth }, ""); } catch { /* ignore */ }
 }
 window.addEventListener("popstate", (e) => {
+  if (confirmOpen) { confirmOpen(); return; } // back closes an open "are you sure?" pop-up only
   const d = e.state?.gctDepth || 0;
   if (d >= navDepth) { navDepth = d; return; }
   navDepth = d;
@@ -2546,7 +2547,7 @@ const VIEWS = {
     { const raw = state.profile?.cycle || {}, cfg = cycleCfg();
       const rawStarts = [...new Set((raw.starts || []).filter(isYmdStr))].sort();
       if (rawStarts.length !== cfg.starts.length || Object.keys(raw.ends || {}).length !== Object.keys(cfg.ends).length) saveCycle({}).catch(() => {}); }
-    body.innerHTML = `
+    body.innerHTML = `<div id="cyRoot">
       <div id="cyHead"></div>
       <div id="cyQuick"></div>
       <div class="cal-head">
@@ -2562,8 +2563,9 @@ const VIEWS = {
       <div id="cyDay"></div>
       <div class="section-label">Your cycle</div>
       <div id="cySettings"></div>
-      <p class="note">This is general information based on a typical cycle; bodies vary a lot. Predicted dates are estimates and aren't reliable as contraception. See a doctor if periods are very painful, very heavy, stop, or become very irregular.</p>`;
-    body.addEventListener("click", (e) => {
+      <p class="note">This is general information based on a typical cycle; bodies vary a lot. Predicted dates are estimates and aren't reliable as contraception. See a doctor if periods are very painful, very heavy, stop, or become very irregular.</p></div>`;
+    // Listen on this view's own wrapper (rebuilt each time), not on the shared sheet body, so taps never run twice.
+    $("#cyRoot", body).addEventListener("click", (e) => {
       const lg = e.target.closest("[data-cylog]");
       if (lg) {
         const [g, id] = lg.dataset.cylog.split(":");
@@ -2580,25 +2582,31 @@ const VIEWS = {
       const b = e.target.closest("[data-cyact]");
       if (!b) return;
       const act = b.dataset.cyact;
-      // Saving actions pause briefly after each tap, so a quick double tap can't log and then undo.
+      // Saving actions on the same day pause briefly after each tap, so a quick double tap can't log and then undo.
       const saving = ["today", "start", "end", "end-today", "remove", "unend"].includes(act);
-      if (saving && Date.now() < (cyc.busyUntil || 0)) return;
-      // Removing needs a second, deliberate tap.
-      if ((act === "remove" || act === "unend") && !b.classList.contains("armed")) {
-        b.classList.add("armed"); b.dataset.label = b.textContent; b.textContent = "Tap again to remove";
-        cyc.busyUntil = Date.now() + 600;
-        setTimeout(() => { if (b.isConnected) { b.classList.remove("armed"); b.textContent = b.dataset.label; } }, 4000);
+      if (saving && cyc.busyDay === cyc.sel && Date.now() < (cyc.busyUntil || 0)) return;
+      // Removing asks first in a small pop-up.
+      if (act === "remove" || act === "unend") {
+        const k = cyc.sel, day = prettyDate(k, { weekday: "short", day: "numeric", month: "short" });
+        const cfg = cycleCfg(), hasEnd = act === "remove" && cfg.ends[k];
+        confirmDialog(act === "remove" ? "Remove this period start?" : "Remove this period end?",
+          act === "remove" ? `${day} will no longer count as the start of a period${hasEnd ? ", and its end date goes too" : ""}. The calendar and predictions will re-plan.`
+            : `${day} will no longer be the last day of this period. Its length goes back to your usual estimate.`,
+          "Remove").then((ok) => {
+          if (!ok) return;
+          cyc.busyUntil = Date.now() + 900; cyc.busyDay = cyc.sel;
+          if (act === "remove") removePeriodStart(k); else removePeriodEnd(k);
+        });
         return;
       }
-      if (saving) cyc.busyUntil = Date.now() + 900;
+      if (saving) { cyc.busyUntil = Date.now() + 900; cyc.busyDay = cyc.sel; }
       if (act === "prev") { cyc.m--; if (cyc.m < 0) { cyc.m = 11; cyc.y--; } renderCycleMonth(); }
       else if (act === "next") { cyc.m++; if (cyc.m > 11) { cyc.m = 0; cyc.y++; } renderCycleMonth(); }
       else if (act === "today") addPeriodStart(todayKey());
       else if (act === "end-today") setPeriodEnd(todayKey());
       else if (act === "end") setPeriodEnd(cyc.sel);
-      else if (act === "unend") removePeriodEnd(cyc.sel);
       else if (act === "start") addPeriodStart(cyc.sel);
-      else if (act === "remove") removePeriodStart(cyc.sel);
+
       else if (act === "save-settings") {
         const pIn = $("#cyPeriod", body), pTxt = pIn.disabled ? "" : pIn.value.trim();
         const p = pTxt === "" ? null : Math.round(num(pTxt)), lenTxt = $("#cyLen", body).value.trim(), len = Math.round(num(lenTxt));
@@ -3031,6 +3039,39 @@ function armButton(btn, armedText, action) {
     clearTimeout(timer);
     btn.disabled = true;
     action();
+  });
+}
+
+// A small "are you sure?" pop-up. Resolves true only if the confirm button is tapped.
+let confirmOpen = null;
+function confirmDialog(title, text, confirmLabel = "Remove") {
+  return new Promise((resolve) => {
+    const wrap = document.createElement("div");
+    wrap.className = "confirm-wrap";
+    wrap.innerHTML = `<div class="confirm-box" role="alertdialog" aria-modal="true" aria-labelledby="cfT" aria-describedby="cfX">
+      <h4 id="cfT">${esc(title)}</h4><p id="cfX">${esc(text)}</p>
+      <div class="confirm-btns"><button class="secondary" data-cf="no">Cancel</button><button class="primary danger-fill" data-cf="yes">${esc(confirmLabel)}</button></div></div>`;
+    let done = false;
+    const finish = (ok) => {
+      if (done) return; done = true;
+      document.removeEventListener("keydown", onKey, true);
+      confirmOpen = null;
+      wrap.classList.remove("show");
+      setTimeout(() => wrap.remove(), 180);
+      resolve(ok);
+    };
+    const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); finish(false); } };
+    // The phone's back button closes just this pop-up (see the popstate handler, which checks confirmOpen).
+    const before = history.state;
+    confirmOpen = () => { history.pushState(before, ""); finish(false); };
+    wrap.addEventListener("click", (e) => {
+      const b = e.target.closest("[data-cf]");
+      if (b) finish(b.dataset.cf === "yes");
+      else if (e.target === wrap) finish(false);
+    });
+    document.addEventListener("keydown", onKey, true);
+    document.body.append(wrap);
+    requestAnimationFrame(() => { wrap.classList.add("show"); wrap.querySelector('[data-cf="no"]').focus(); });
   });
 }
 

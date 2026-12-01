@@ -491,7 +491,15 @@
   .cy-sel-title b { color: var(--ink); }
   .cy-sel-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .cy-sel-btns .secondary { margin: 0; flex: 1 1 140px; padding: 11px; font-size: 14px; }
-  .cy-sel-btns .secondary.armed { background: var(--over); color: #fff; }
+  .confirm-wrap { position: fixed; inset: 0; z-index: 60; background: var(--scrim); display: grid; place-items: center; padding: 24px; opacity: 0; transition: opacity .18s; }
+  .confirm-wrap.show { opacity: 1; }
+  .confirm-box { width: 100%; max-width: 340px; background: var(--card); border-radius: 20px; padding: 20px 18px 16px; box-shadow: 0 20px 50px rgba(0,0,0,.3); transform: scale(.96); transition: transform .18s; }
+  .confirm-wrap.show .confirm-box { transform: scale(1); }
+  .confirm-box h4 { margin: 0; font-size: 18px; }
+  .confirm-box p { margin: 8px 0 0; color: var(--ink-2); font-size: 14px; line-height: 1.5; }
+  .confirm-btns { display: flex; gap: 8px; margin-top: 18px; }
+  .confirm-btns button { flex: 1; margin: 0; padding: 12px; font-size: 15px; }
+  .danger-fill { background: var(--over) !important; color: #fff !important; }
   .cy-sel-note { margin: 6px 0 0; font-size: 13px; color: var(--ink-3); }
   /* ---------- Prices & spending ---------- */
   .e-right { text-align: right; flex: none; }
