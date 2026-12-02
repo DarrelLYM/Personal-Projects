@@ -282,7 +282,11 @@
   .ex-step button:disabled { opacity: .35; }
   .ex-step span { min-width: 20px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; }
   .ex-group { font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-3); margin: 12px 0 2px; }
-  .ex-more { padding: 8px 0 0; }
+  .ex-more { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; margin-top: 10px; padding: 11px 14px; border-radius: 14px; background: var(--soft); color: var(--purple); font-weight: 600; font-size: 15px; border: 1.5px solid var(--line); }
+  .ex-more small { font-weight: 500; font-size: 12px; opacity: .8; margin-left: 4px; }
+  .ex-more svg { width: 18px; height: 18px; flex: none; transition: transform .2s; }
+  .ex-more[aria-expanded="true"] svg { transform: rotate(180deg); }
+  .ex-more:active { transform: scale(.98); }
   .qty { display: flex; align-items: center; justify-content: space-between; margin-top: 16px; gap: 10px; }
   .qty .q-label { font-size: 14px; color: var(--ink-2); }
   .stepper { display: flex; align-items: center; gap: 4px; background: var(--bg); border-radius: 99px; padding: 4px; }

@@ -2487,7 +2487,7 @@ const VIEWS = {
       box.innerHTML = `<div class="extras">
         <div class="ex-head"><b>Extras</b><span>${picked.length ? `+${fmt(picked.reduce((s, c) => s + c.v.kcal * c.n, 0))} kcal per serving` : "Added more rice, an egg…? Add it here"}</span></div>
         ${first.map(exRow).join("")}
-        <button class="link-btn ex-more" id="exMore" aria-expanded="${open}">${open ? "Fewer extras" : "More extras"}</button>
+        <button class="ex-more" id="exMore" aria-expanded="${open}" aria-controls="exAll"><span>${open ? "Show fewer extras" : `More extras <small>${rest.filter((x) => extraValues(x)).length} more</small>`}</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
         <div id="exAll"${open ? "" : " hidden"}>${groups.map((g) => `<div class="ex-group">${esc(g)}</div>${rest.filter((x) => x.g === g).map(exRow).join("")}`).join("")}</div>
         <p class="note" style="margin-top:8px">Each extra uses HPB's own figures for that item.</p></div>`;
     };
