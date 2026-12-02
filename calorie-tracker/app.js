@@ -1178,13 +1178,16 @@ function compactFood(f) {
   return out;
 }
 
-function addEntry(mealId, food, qty, price = null, dateKey = ymd(state.selectedDate)) {
+// recentAs: what goes in Recents (the plain dish, when it was logged with extras).
+function addEntry(mealId, food, qty, price = null, dateKey = ymd(state.selectedDate), recentAs = food) {
   const day = dayData(dateKey);
   const f = compactFood(food);
   const entry = { ...f, id: uid(), qty: r1(num(qty) * 100) / 100 || 1, at: new Date().toISOString() };
   if (price !== null && price !== undefined) entry.price = price;
+  if (Array.isArray(food.extras) && food.extras.length) entry.extras = food.extras;
   writeDay(dateKey, { ...day, [mealId]: [...day[mealId], entry] }).catch(() => {});
-  const recents = [f, ...(state.profile?.recents || []).filter((r) => !(r.name === f.name && r.serving === f.serving))].slice(0, 25);
+  const fr = recentAs === food ? f : compactFood(recentAs);
+  const recents = [fr, ...(state.profile?.recents || []).filter((r) => !(r.name === fr.name && r.serving === fr.serving))].slice(0, 25);
   updateProfile({ recents }).catch(() => {});
 }
 
@@ -1671,6 +1674,74 @@ function renderResults(q) {
     };
     if (foodDb.packaged) fill(); else loadPackaged().then(fill).catch(() => {});
   }
+}
+
+// ---------- Extras for hawker dishes (more rice, extra chicken, an egg…) ----------
+// Every extra is a real HPB SG FoodID record at a stated portion: the numbers are read from that record,
+// never typed in here. "Steamed chicken" is HPB's steamed chicken rice plate minus HPB's rice-only plate,
+// i.e. the chicken (with its cucumber and sauce) exactly as HPB measured it on the plate.
+const EXTRAS = [
+  { id: "rice", g: "Rice & noodles", name: "Plain white rice", unit: "½ bowl (100g)", hpb: "hpb-F05090006", f: 0.5 },
+  { id: "crice", g: "Rice & noodles", name: "Chicken rice (rice only)", unit: "½ plate (110g)", hpb: "hpb-F05100154", f: 0.5 },
+  { id: "nlrice", g: "Rice & noodles", name: "Nasi lemak rice", unit: "½ plate (107g)", hpb: "hpb-F05100090", f: 0.5 },
+  { id: "noodle", g: "Rice & noodles", name: "Egg noodles", unit: "½ bowl (100g)", hpb: "hpb-F05070009", f: 0.5 },
+  { id: "schick", g: "Meat & seafood", name: "Steamed chicken", unit: "1 chicken rice portion", hpb: "hpb-F05100133", minus: "hpb-F05100154", f: 1 },
+  { id: "rchick", g: "Meat & seafood", name: "Roasted chicken breast", unit: "1 piece (90g)", hpb: "hpb-F11010005", f: 1 },
+  { id: "wing", g: "Meat & seafood", name: "Fried chicken wing", unit: "1 piece (97g)", hpb: "hpb-F11020033", f: 1 },
+  { id: "charsiew", g: "Meat & seafood", name: "Char siew", unit: "1 portion (66g)", hpb: "hpb-F06100012", f: 1 },
+  { id: "lunch", g: "Meat & seafood", name: "Luncheon meat", unit: "1 slice (39g)", hpb: "hpb-F06110005", f: 1 },
+  { id: "fishball", g: "Meat & seafood", name: "Fried fish ball", unit: "1 piece (36g)", hpb: "hpb-F03040010", f: 1 },
+  { id: "fishcake", g: "Meat & seafood", name: "Fishcake", unit: "1 piece (50g)", hpb: "hpb-F03040008", f: 1 },
+  { id: "otah", g: "Meat & seafood", name: "Otah", unit: "1 piece (29g)", hpb: "hpb-F03040011", f: 1 },
+  { id: "prawn", g: "Meat & seafood", name: "King prawn (cooked)", unit: "1 piece (40g)", hpb: "hpb-F03050002", f: 1 },
+  { id: "dumpling", g: "Meat & seafood", name: "Prawn dumpling", unit: "1 piece (49g)", hpb: "hpb-F03060018", f: 1 },
+  { id: "fegg", g: "Egg & tofu", name: "Fried egg", unit: "1 egg", hpb: "hpb-F01050005", f: 1 },
+  { id: "hegg", g: "Egg & tofu", name: "Hard-boiled egg", unit: "1 egg", hpb: "hpb-F01060002", f: 1 },
+  { id: "segg", g: "Egg & tofu", name: "Soft-boiled egg", unit: "1 egg", hpb: "hpb-F01060006", f: 1 },
+  { id: "taupok", g: "Egg & tofu", name: "Braised tau pok", unit: "1 piece (56g)", hpb: "hpb-F09050003", f: 1 },
+  { id: "veg", g: "Sides & sauces", name: "Stir-fried chye sim", unit: "100g", hpb: "hpb-F14080045", f: 1 },
+  { id: "ikan", g: "Sides & sauces", name: "Ikan bilis & peanuts", unit: "1 nasi lemak portion (29g)", hpb: "hpb-F07020045", f: 1 },
+  { id: "sambal", g: "Sides & sauces", name: "Sambal chilli", unit: "1 nasi lemak portion (31g)", hpb: "hpb-F10050008", f: 1 },
+  { id: "cgravy", g: "Sides & sauces", name: "Curry gravy", unit: "1 ladle (47g)", hpb: "hpb-F10040003", f: 1 },
+  { id: "pcurry", g: "Sides & sauces", name: "Prata curry", unit: "½ bowl (127g)", hpb: "hpb-F10040013", f: 0.5 },
+];
+const EXTRA_NUTS = ["kcal", "protein", "carbs", "fat", "sugar", "sodium"];
+// Which extras to show first, by what the dish is.
+const EXTRA_HINTS = [
+  [/chicken rice/, ["crice", "schick", "rchick", "fegg", "hegg", "veg"]],
+  [/nasi lemak/, ["nlrice", "wing", "fegg", "ikan", "sambal", "otah"]],
+  [/prata|murtabak|roti/, ["pcurry", "fegg"]],
+  [/noodle|mee|bee ?hoon|beehoon|kway teow|kuey teow|ramen|udon|laksa|ban mian|hor fun|tunghoon|mian/, ["noodle", "fishball", "fishcake", "hegg", "segg", "charsiew", "dumpling"]],
+  [/curry/, ["cgravy", "rice"]],
+  [/rice|porridge|congee|briyani|biryani|nasi/, ["rice", "fegg", "wing", "charsiew", "veg"]],
+];
+// Hawker and cooked dishes from HPB get extras; plain ingredients, drinks and desserts don't.
+const EXTRA_SUBS = /-based dishes$|^Set meals$|^Customisable mixed dishes$/;
+let foodById = null;
+function foodRecord(id) {
+  if (!foodById && foodDb.items.length) foodById = new Map(foodDb.items.map((f) => [f.id, f]));
+  return foodById?.get(id) || null;
+}
+function extrasFor(food) {
+  if (!String(food?.id || "").startsWith("hpb-")) return null;
+  const rec = foodRecord(food.id);
+  if (!rec || !EXTRA_SUBS.test(rec.sub || "") || /Desserts|Drinks/.test(rec.category)) return null;
+  const n = (food.name || "").toLowerCase();
+  const first = [];
+  for (const [re, ids] of EXTRA_HINTS) if (re.test(n)) for (const id of ids) if (!first.includes(id)) first.push(id);
+  if (!first.length) first.push("rice", "fegg", "hegg");
+  return { first: first.slice(0, 6) };
+}
+// One extra's numbers for one unit, from its HPB record(s). null if the data isn't loaded or is missing.
+function extraValues(x) {
+  const a = foodRecord(x.hpb), b = x.minus ? foodRecord(x.minus) : null;
+  if (!a || (x.minus && !b)) return null;
+  const out = {};
+  for (const k of EXTRA_NUTS) {
+    const va = a[k], vb = b ? b[k] : 0;
+    out[k] = va == null || vb == null ? null : Math.max(0, (num(va) - num(vb)) * x.f);
+  }
+  return out;
 }
 
 // ---------- Open Food Facts (online fallback for packaged products) ----------
@@ -2342,7 +2413,7 @@ const VIEWS = {
     renderMealTabs(true);
     const portions = [{ label: food.serving, q: 1 }];
     if (food.grams && Array.isArray(food.alt)) for (const [label, g] of food.alt) if (g > 0) portions.push({ label, q: g / food.grams });
-    portions.push({ label: "Small (¾ portion)", q: 0.75 }, { label: "Large (1½ portions)", q: 1.5 });
+    portions.push({ label: "Small (¾ portion)", q: 0.75 }, { label: "Upsized / large (1½ portions)", q: 1.5 }, { label: "Double portion (2×)", q: 2 });
     if (food.grams) portions.push({ label: "Custom amount in grams / ml", q: "custom" });
     const fav = isFavourite(food);
     const tier = food.tier || "u";
@@ -2365,6 +2436,7 @@ const VIEWS = {
             <button data-step="0.5" aria-label="More servings">+</button>
           </div>
         </div>
+        <div id="exBox"></div>
         <div style="margin-top:12px">${priceField("dPrice")}</div>
         <button class="primary" id="addBtn">Add to ${mealName(sheet.meal)}</button>
       </div>
@@ -2373,18 +2445,64 @@ const VIEWS = {
       ${food.sugar == null && tier !== "u" ? `<p class="note">Sugar isn't published by this source, so it isn't counted in your sugar total.</p>` : ""}
       <button class="link-btn" data-act="about-data">About the food data</button>`;
     const qty = $("#qty", body), sel = $("#portion", body), gramsIn = $("#grams", body);
-    const mult = () => {
-      const p = portions[+sel.value];
-      const pq = p.q === "custom" ? num(gramsIn.value) / (food.grams || 1) : p.q;
-      return pq * num(qty.value);
+    const portionQ = () => { const p = portions[+sel.value]; return p.q === "custom" ? num(gramsIn.value) / (food.grams || 1) : p.q; };
+    const mult = () => portionQ() * num(qty.value);
+    // Extras chosen for this dish: { extraId: count }, per serving.
+    const exCount = {};
+    const chosen = () => EXTRAS.filter((x) => exCount[x.id] > 0).map((x) => ({ x, n: exCount[x.id], v: extraValues(x) })).filter((c) => c.v);
+    // Nutrition of one serving of the dish as chosen (portion + extras). A value stays unknown ("–")
+    // only if the dish itself doesn't publish it.
+    const perServing = () => {
+      const q = portionQ(), out = {};
+      for (const k of EXTRA_NUTS) {
+        if (food[k] == null) { out[k] = null; continue; }
+        out[k] = num(food[k]) * q + chosen().reduce((s, c) => s + (c.v[k] == null ? 0 : c.v[k] * c.n), 0);
+      }
+      return out;
     };
     const paint = () => {
       $("#gramsWrap", body).hidden = portions[+sel.value].q !== "custom";
-      const m = mult();
-      $("#dk", body).textContent = fmt(food.kcal * m);
-      $("#dm", body).innerHTML = [["Protein", food.protein, "g"], ["Carbs", food.carbs, "g"], ["Fat", food.fat, "g"], ["Sugar", food.sugar, "g"], ["Sodium", food.sodium, "mg"]]
-        .map(([k, v, u]) => `<div><div class="k">${k}</div><div class="v">${v == null ? "–" : fmt(num(v) * m) + (u === "g" ? "g" : "")}</div></div>`).join("");
+      const n = num(qty.value), v = perServing();
+      $("#dk", body).textContent = fmt(v.kcal * n);
+      $("#dm", body).innerHTML = [["Protein", "protein", "g"], ["Carbs", "carbs", "g"], ["Fat", "fat", "g"], ["Sugar", "sugar", "g"], ["Sodium", "sodium", "mg"]]
+        .map(([k, key, u]) => `<div><div class="k">${k}</div><div class="v">${v[key] == null ? "–" : fmt(v[key] * n) + (u === "g" ? "g" : "")}</div></div>`).join("");
     };
+    const exInfo = extrasFor(food);
+    const exRow = (x) => {
+      const v = extraValues(x);
+      if (!v) return "";
+      const c = exCount[x.id] || 0;
+      return `<div class="ex-row${c ? " on" : ""}" data-ex="${x.id}">
+        <div class="ex-name"><b>${esc(x.name)}</b><small>${esc(x.unit)} · ${fmt(v.kcal)} kcal</small></div>
+        <div class="ex-step"><button data-exstep="-1" aria-label="One less ${esc(x.name)}"${c ? "" : " disabled"}>−</button><span aria-live="polite">${c}</span><button data-exstep="1" aria-label="Add ${esc(x.name)}"${c >= 9 ? " disabled" : ""}>+</button></div></div>`;
+    };
+    const renderExtras = () => {
+      const box = $("#exBox", body);
+      if (!box || !exInfo) return;
+      const open = box.querySelector("#exAll") ? !box.querySelector("#exAll").hidden : false;
+      const first = exInfo.first.map((id) => EXTRAS.find((x) => x.id === id)).filter(Boolean);
+      const rest = EXTRAS.filter((x) => !exInfo.first.includes(x.id));
+      const groups = [...new Set(rest.map((x) => x.g))];
+      const picked = chosen();
+      box.innerHTML = `<div class="extras">
+        <div class="ex-head"><b>Extras</b><span>${picked.length ? `+${fmt(picked.reduce((s, c) => s + c.v.kcal * c.n, 0))} kcal per serving` : "Added more rice, an egg…? Add it here"}</span></div>
+        ${first.map(exRow).join("")}
+        <button class="link-btn ex-more" id="exMore" aria-expanded="${open}">${open ? "Fewer extras" : "More extras"}</button>
+        <div id="exAll"${open ? "" : " hidden"}>${groups.map((g) => `<div class="ex-group">${esc(g)}</div>${rest.filter((x) => x.g === g).map(exRow).join("")}`).join("")}</div>
+        <p class="note" style="margin-top:8px">Each extra uses HPB's own figures for that item.</p></div>`;
+    };
+    if (exInfo) {
+      $("#exBox", body).addEventListener("click", (e) => {
+        if (e.target.closest("#exMore")) { const all = $("#exAll", body); all.hidden = !all.hidden; renderExtras(); return; }
+        const b = e.target.closest("[data-exstep]");
+        if (!b) return;
+        const id = b.closest("[data-ex]").dataset.ex;
+        if (!EXTRAS.some((x) => x.id === id)) return;
+        exCount[id] = Math.min(9, Math.max(0, (exCount[id] || 0) + Number(b.dataset.exstep)));
+        renderExtras(); paint();
+      });
+      renderExtras();
+    }
     body.querySelectorAll("[data-step]").forEach((b) => b.addEventListener("click", () => { qty.value = Math.max(0.5, r1(num(qty.value) + num(b.dataset.step))); paint(); }));
     qty.addEventListener("input", paint);
     sel.addEventListener("change", paint);
@@ -2400,7 +2518,16 @@ const VIEWS = {
       if (!(m > 0)) return toast("Enter how much you had");
       const price = readPrice($("#dPrice", body).value);
       if (price === undefined) return toast("Check the price");
-      addEntry(sheet.meal, food, m, price);
+      const picked = chosen();
+      if (picked.length) {
+        // Logged as one entry: a serving is the dish at the chosen portion plus its extras.
+        const v = perServing(), p = portions[+sel.value];
+        const portionLabel = p.q === "custom" ? `${fmt(num(gramsIn.value))}g` : p.label;
+        const list = picked.map((c) => (c.n > 1 ? `${c.n}× ` : "") + c.x.name.toLowerCase()).join(", ");
+        const withExtras = { ...food, ...v, name: `${food.name} + ${list}`.slice(0, 200), serving: `${portionLabel} + extras`.slice(0, 120),
+          extras: picked.map((c) => ({ id: c.x.id, name: c.x.name, unit: c.x.unit, n: c.n })) };
+        addEntry(sheet.meal, withExtras, num(qty.value), price, undefined, food);
+      } else addEntry(sheet.meal, food, m, price);
       closeSheet();
       toast(`Added to ${mealName(sheet.meal)}`);
     });
@@ -2415,7 +2542,8 @@ const VIEWS = {
     renderMealTabs(true);
     const f = (fid, label, val, cls = "", text = false) => `<div class="field ${cls}"><label for="${fid}">${label}</label><input id="${fid}" ${text ? 'type="text"' : 'type="number" inputmode="decimal" min="0" step="any"'} value="${esc(val ?? "")}"></div>`;
     body.innerHTML = `
-      <p class="note" style="margin-top:0">Tap a meal above to move this entry. Values are for one serving.</p>
+      <p class="note" style="margin-top:0">Tap a meal above to move this entry. Values are for one serving${Array.isArray(e.extras) && e.extras.length ? ", including the extras" : ""}.</p>
+      ${Array.isArray(e.extras) && e.extras.length ? `<p class="note ex-incl">Extras in each serving: ${e.extras.map((x) => `${num(x.n) > 1 ? num(x.n) + "× " : ""}${esc(String(x.name || ""))} (${esc(String(x.unit || ""))})`).join(", ")}</p>` : ""}
       <div class="form">
         ${f("eName", "Name", e.name, "full", true)}
         ${f("eServing", "Serving", e.serving, "full", true)}
