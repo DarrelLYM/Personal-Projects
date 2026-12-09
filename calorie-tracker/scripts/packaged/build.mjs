@@ -31,15 +31,16 @@ async function page(p) {
 
 const items = [];
 const seen = new Set();
-let p = 1, total = Infinity, failed = 0;
+let p = 1, total = Infinity, failed = 0, inARow = 0;
 while ((p - 1) * PAGE_SIZE < total) {
   const d = await page(p);
   if (!d) {
-    failed++;
+    failed++; inARow++;
     console.warn(`Skipping page ${p}: it kept failing.`);
-    if (total === Infinity || failed >= 5) { console.warn("Stopping early: too many failures."); break; }
-    p++; await sleep(PAUSE_MS); continue;
+    if (total === Infinity || inARow >= 5) { console.warn("Stopping early: 5 pages in a row failed."); break; }
+    p++; await sleep(120000); continue; // let Open Food Facts recover
   }
+  inARow = 0;
   total = d.count ?? 0;
   for (const x of d.products || []) {
     const nm = x.nutriments || {};
