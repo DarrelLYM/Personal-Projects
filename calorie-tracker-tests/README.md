@@ -14,6 +14,8 @@ Checks for `calorie-tracker/`, run locally. Nothing here touches the real Fireba
 | attack-app | outsider attacks through the app: hostile backups, Open Food Facts data, HTML injection |
 | username-repair | username records get their email back |
 | extras | extras and upsizing on hawker dishes |
+| zichar | "zi char" search and local dish names (kung pao, fu yong, har cheong gai...) |
+| careless | app left open past midnight; negative numbers in Quick add, Manual and Edit entry |
 | fuzz, fuzz2 | rapid random taps; checks screen and storage still agree |
 | layout | every screen at 6 sizes, light and dark, for overflow |
 

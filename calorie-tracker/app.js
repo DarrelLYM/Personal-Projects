@@ -1165,12 +1165,14 @@ function renderAll(subs = true) {
 }
 
 // ---------- Logging ----------
-const orNull = (v, round) => (v === null || v === undefined || v === "" ? null : round(num(v)));
+// Amounts can't be negative: a typed "-40" counts as 0 so it can't lower the day's totals.
+const pos = (v) => Math.max(0, num(v));
+const orNull = (v, round) => (v === null || v === undefined || v === "" ? null : round(pos(v)));
 
 function compactFood(f) {
   const out = { id: f.id || "f" + uid(), name: String(f.name), serving: String(f.serving || "1 serving"), category: String(f.category || ""),
     source: String(f.source || ""), tier: String(f.tier || "u"),
-    kcal: r0(num(f.kcal)), protein: r1(num(f.protein)), carbs: r1(num(f.carbs)), fat: r1(num(f.fat)),
+    kcal: r0(pos(f.kcal)), protein: r1(pos(f.protein)), carbs: r1(pos(f.carbs)), fat: r1(pos(f.fat)),
     sugar: orNull(f.sugar, r1), sodium: orNull(f.sodium, r0) };
   if (f.brand) out.brand = String(f.brand);
   if (f.barcode) out.barcode = String(f.barcode);
@@ -1182,7 +1184,7 @@ function compactFood(f) {
 function addEntry(mealId, food, qty, price = null, dateKey = ymd(state.selectedDate), recentAs = food) {
   const day = dayData(dateKey);
   const f = compactFood(food);
-  const entry = { ...f, id: uid(), qty: r1(num(qty) * 100) / 100 || 1, at: new Date().toISOString() };
+  const entry = { ...f, id: uid(), qty: num(qty) > 0 ? r1(num(qty) * 100) / 100 || 1 : 1, at: new Date().toISOString() };
   if (price !== null && price !== undefined) entry.price = price;
   if (Array.isArray(food.extras) && food.extras.length) entry.extras = food.extras;
   writeDay(dateKey, { ...day, [mealId]: [...day[mealId], entry] }).catch(() => {});
@@ -1484,8 +1486,30 @@ function back() {
 const foodDb = { items: [], info: null, loading: null, packaged: null, packLoading: null, byBarcode: new Map() };
 const TIER_LABEL = { o: "Official", t: "From the product label", e: "Estimate – not official", u: "Your entry" };
 
+// HPB dishes that zi char (tze char) stalls cook, so searching "zi char" lists them. Names must match HPB exactly.
+const ZI_CHAR = new Set([
+  "Sweet and sour pork", "Sweet and sour pork cutlet", "Sweet and sour chicken", "Sweet and sour fish", "Sweet and sour prawn",
+  "Sweet and sour luncheon meat", "Kung po chicken", "Lemon chicken", "Prawn paste chicken", "Paper wrapped chicken", "Ginger chicken",
+  "Sesame oil chicken", "Claypot chicken", "Sambal chicken", "Salted egg pork rib", "Peking spare ribs", "Fried garlic spare ribs",
+  "Steamed spare ribs", "Pork ribs with black bean sauce", "Stir fried pork with green onion", "Braised pork belly",
+  "Pork belly with black fungus", "Steamed minced pork with salted fish", "Stir fried pig liver", "Beef with black bean sauce",
+  "Stir fried beef with onions", "Black pepper steak", "Stir fried fish with ginger and scallion", "Steamed fish with black bean sauce",
+  "Steamed pomfret in soy sauce", "Fried pomfret in soy sauce", "Cereal prawn", "Salted egg squid", "Sambal prawns", "Sambal sotong",
+  "Sambal clams (la la)", "Sambal stingray", "Fried baby sotong", "Stir fried cuttlefish with chilli", "Chilli crab", "Black pepper crab",
+  "Butter crab", "Steamed crab", "Drunken prawn", "Prawn rolls (hae zho)", "Ngoh hiang", "Egg fuyong", "Oyster omelette",
+  "Onion omelette", "Prawn and green onion omelette", "Steamed egg with minced pork", "Steamed egg with tofu", "Hot plate tofu",
+  "Mapo tofu", "Hong shao tofu", "Steamed tofu with minced pork", "Stir fried tofu with minced pork", "Fried tau kwa", "Sambal kangkong",
+  "Trio eggs spinach", "Stir fried kailan", "Stir fried kailan with beef", "Stir fried broccoli", "Stir fried broccoli with prawn or scallop",
+  "Stir fried asparagus with scallops", "Stir fried bean paste long beans", "Stir fried beansprouts", "Stir fried bittergourd with egg",
+  "Stir fried bittergourd with pork", "Stir fried bok choy", "Stir fried brinjal", "Stir fried cabbage", "Stir fried chye sim",
+  "Stir fried dou miao", "Stir fried garlic chives with prawn", "Stir fried lady's finger", "Stir fried longbeans with meat",
+  "Stir fried mixed vegetables", "Stir fried nai bai", "Stir fried snow peas with prawn", "Stir fried spinach", "Sambal lady's finger",
+  "Sambal sweet potato leaves", "Sambal eggplant", "Luo han cai", "Beef hor fun", "Seafood hor fun", "Sliced fish hor fun",
+  "Yang chow fried rice", "Egg fried rice", "Pineapple fried rice", "Shrimp XO fried rice", "Claypot ee mee", "Seafood claypot noodles",
+  "Chicken sweet corn soup", "Sze chuan hot and sour soup", "Seafood soup", "Fish maw soup",
+]);
 function prepFood(f) {
-  f.hay = `${f.name} ${f.brand || ""} ${f.category || ""} ${f.sub || ""} ${f.desc || ""}`.toLowerCase();
+  f.hay = `${f.name} ${f.brand || ""} ${f.category || ""} ${f.sub || ""} ${f.desc || ""}${f.id?.startsWith("hpb-") && ZI_CHAR.has(f.name) ? " zi char tze char" : ""}`.toLowerCase();
   f.words = f.hay.split(/[^a-z0-9%]+/).filter(Boolean);
   return f;
 }
@@ -1536,11 +1560,24 @@ const SYNONYMS = {
   "cai fan": ["economic rice", "mixed rice"], "cai png": ["economic rice", "mixed rice"], "chap chye png": ["economic rice", "mixed rice"],
   "economic rice": ["mixed rice"], "kopi": ["coffee"], "teh": ["tea"], "kosong": ["sugar % 0", "no sugar", "unsweetened"],
   "siew dai": ["less sugar"], "siu dai": ["less sugar"], "peng": ["iced", "cold"], "char siew": ["char siu"], "char siu": ["char siew"],
-  "hor fun": ["kway teow", "flat rice noodles"], "kway teow": ["hor fun"], "prata": ["paratha"], "roti canai": ["prata"],
+  "kway teow": ["hor fun"], "prata": ["paratha"], "roti canai": ["prata"],
   "bubble tea": ["milk tea", "pearl"], "boba": ["pearl", "bubble tea"], "mcd": ["mcdonald"], "macs": ["mcdonald"], "mcdonalds": ["mcdonald"],
   "ckt": ["char kway teow"], "bcm": ["bak chor mee"], "ytf": ["yong tau foo"], "yong tau hu": ["yong tau foo"], "nuggets": ["mcnuggets"],
   "fries": ["french fries"], "chips": ["crisps"], "soya": ["soy"], "milo": ["malted"], "porridge": ["congee"], "congee": ["porridge"],
   "beehoon": ["bee hoon"], "mee hoon": ["bee hoon"], "laksa": ["laksa"],
+  // Zi char names people type vs HPB's names
+  "zichar": ["zi char"], "zhi char": ["zi char"], "cze char": ["zi char"], "tze char": ["zi char"], "zi cha": ["zi char"],
+  "kung pao": ["kung po"], "gong bao": ["kung po"], "kungpao": ["kung po"], "kung pow": ["kung po"],
+  "fu yong": ["fuyong"], "foo yong": ["fuyong"], "foo young": ["fuyong"], "fu yung": ["fuyong"], "egg foo": ["egg fuyong"],
+  "har cheong gai": ["prawn paste chicken"], "har cheong": ["prawn paste"], "shrimp paste chicken": ["prawn paste chicken"],
+  "fried tofu": ["tahu goreng", "fried tau kwa", "hot plate tofu", "agedashi tofu"], "fried beancurd": ["tahu goreng", "fried tau kwa"],
+  "hotplate tofu": ["hot plate tofu"], "egg tofu": ["hot plate tofu", "tahu telur"], "japanese tofu": ["hot plate tofu"],
+  "kangkong belacan": ["sambal kangkong"], "belacan kangkong": ["sambal kangkong"], "sambal belacan": ["sambal"],
+  "pai gu": ["spare ribs"], "pai kut": ["spare ribs"], "pork ribs": ["spare ribs", "pork rib"], "ginger onion": ["ginger and scallion", "green onion"],
+  "spring onion": ["green onion", "scallion"], "sweet sour": ["sweet and sour"], "goo lou yok": ["sweet and sour pork"], "gu lao rou": ["sweet and sour pork"],
+  "ma po": ["mapo"], "hor fun": ["kway teow", "flat rice noodles", "hor fun"], "san lou hor fun": ["sliced fish hor fun"],
+  "yeung chow": ["yang chow"], "yangzhou": ["yang chow"], "three egg": ["trio eggs"], "3 egg": ["trio eggs"], "fish slice": ["sliced fish"],
+  "prawn roll": ["prawn rolls"], "ngor hiang": ["ngoh hiang"], "lor bak": ["lor bak", "ngoh hiang"],
 };
 
 function queryVariants(q) {
@@ -2602,9 +2639,9 @@ const VIEWS = {
       <button class="secondary danger" id="eDel">Remove entry</button>`;
     const vals = () => {
       const v = (fid) => $("#" + fid, body).value.trim();
-      return { name: v("eName") || e.name, serving: v("eServing") || e.serving, qty: num(v("eQty")) || 1, kcal: r0(num(v("eKcal"))),
-        protein: r1(num(v("eP"))), carbs: r1(num(v("eC"))), fat: r1(num(v("eF"))),
-        sugar: v("eS") === "" ? null : r1(num(v("eS"))), sodium: v("eNa") === "" ? null : r0(num(v("eNa"))) };
+      return { name: v("eName") || e.name, serving: v("eServing") || e.serving, qty: num(v("eQty")) > 0 ? num(v("eQty")) : 1, kcal: r0(pos(v("eKcal"))),
+        protein: r1(pos(v("eP"))), carbs: r1(pos(v("eC"))), fat: r1(pos(v("eF"))),
+        sugar: v("eS") === "" ? null : r1(pos(v("eS"))), sodium: v("eNa") === "" ? null : r0(pos(v("eNa"))) };
     };
     $("#eSave", body).addEventListener("click", () => {
       const nv = vals();
@@ -3713,7 +3750,18 @@ function bindEvents() {
   window.addEventListener("pagehide", () => { const top = sheet.stack[sheet.stack.length - 1]; if (sheetOpen() && top) saveDraft(top[0], top[1]); });
   $("#sheetBack").addEventListener("click", back);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && sheetOpen()) closeSheet({ keepDraft: true }); });
-  document.addEventListener("visibilitychange", () => { if (document.hidden) stopCamera(); });
+  // Left open (or in the background) past midnight: move from yesterday to the new day, but only if "today" was
+  // showing and nothing is open, so food added next morning lands on the right day.
+  let lastToday = todayKey();
+  const rollDay = () => {
+    const t = todayKey();
+    if (t === lastToday || sheetOpen() || tour.active) return;
+    if (state.user && ymd(state.selectedDate) === lastToday) { state.selectedDate = parseYmd(t); renderAll(); }
+    lastToday = t;
+  };
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stopCamera(); else rollDay(); });
+  window.addEventListener("focus", rollDay);
+  setInterval(rollDay, 60000);
 
   $("#mealTabs").addEventListener("click", (e) => {
     const b = e.target.closest("[data-meal]");
